@@ -2,9 +2,9 @@
 
 # 🧠 RamConnect
 
-**Turn spare RAM on any machine into shared swap for another.**
+**A cross-platform LAN memory experiment — currently in safe-local mode.**
 
-Pool memory across your devices over the LAN — Windows, Linux, and macOS.
+The former unauthenticated network-memory and system-swap paths are disabled while a properly authenticated protocol is developed.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
 ![Architecture](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-lightgrey)
@@ -16,7 +16,7 @@ Pool memory across your devices over the LAN — Windows, Linux, and macOS.
 
 ---
 
-## 📖 Overview
+## ⚠️ Security status\n\nThis fork intentionally binds dashboards to localhost, disables unauthenticated TCP/QUIC/UDP memory listeners and LAN discovery, and disables the system-swap endpoint. It is **not currently usable as a multi-device RAM pool**. See [SECURITY.md](SECURITY.md) for the security rationale and requirements before LAN functionality can return.\n\n## 📖 Overview
 
 RamConnect lets one device (the **Contributor**) share a portion of its RAM over the network with another device (the **Organizer**), which mounts it as usable swap. Think of it as **network-attached memory** — turning idle RAM on your other machines into extra headroom for the device that needs it.
 
