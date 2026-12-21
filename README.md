@@ -16,7 +16,7 @@
 
 **This fork is not currently a multi-device RAM pool.** The previous raw TCP, QUIC and UDP memory transports were not adequately authenticated, the QUIC client accepted arbitrary server certificates, and the join code was broadcast in plaintext. Those network memory listeners and LAN discovery are disabled in this fork.
 
-Both dashboards bind to `127.0.0.1` only. The system-swap API is disabled and returns HTTP 501. No remote memory is allocated by the Contributor in safe-local mode.
+Both dashboards bind to `127.0.0.1` only. They expose read-only status endpoints; pairing, file transfer, WebDAV, mounting, memory mutation, and system swap routes are not registered. No remote memory is allocated by the Contributor in safe-local mode.
 
 Read [SECURITY.md](SECURITY.md) before making any network changes. Do not expose the old ports or re-enable the old transports.
 
@@ -24,7 +24,7 @@ Read [SECURITY.md](SECURITY.md) before making any network changes. Do not expose
 
 - Rust Organizer and Contributor binaries can be built on Windows, Linux and macOS.
 - Local-only Organizer and Contributor dashboards.
-- Organizer status and local file-management UI.
+- Read-only local status dashboards; state-changing API routes are disabled.
 - CI checks and release builds on Windows, Linux and macOS.
 
 The current implementation does **not** provide cross-device RAM, remote paging, or network swap. A file stored in a local RAM map or on local disk is not equivalent to system-wide remote RAM.
