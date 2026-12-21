@@ -34,12 +34,12 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
 async fn allocate(State(state):State<AppState>,headers:HeaderMap,Json(request):Json<AllocateRequest>)->Response {
  let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
  if request.size_bytes==0 || request.size_bytes>MAX_ALLOCATION_BYTES { return error(StatusCode::BAD_REQUEST,"allocation must be between 1 byte and 64 MiB"); }
- let mut bytes=Vec::new();
- if bytes.try_reserve_exact(request.size_bytes).is_err(){return error(StatusCode::INSUFFICIENT_STORAGE,"allocation failed");}
- bytes.resize(request.size_bytes,0);
  let mut pool=state.pool.lock().unwrap();
  let total=match pool.allocated_bytes.checked_add(request.size_bytes){Some(v)=>v,None=>return error(StatusCode::INSUFFICIENT_STORAGE,"pool size overflow")};
  if total>state.max_pool_bytes{return error(StatusCode::INSUFFICIENT_STORAGE,"pool quota exceeded");}
+ let mut bytes=Vec::new();
+ if bytes.try_reserve_exact(request.size_bytes).is_err(){return error(StatusCode::INSUFFICIENT_STORAGE,"allocation failed");}
+ bytes.resize(request.size_bytes,0);
  let id=Uuid::new_v4().to_string();
  pool.allocations.insert(id.clone(),AllocationData{owner,bytes}); pool.allocated_bytes=total;
  (StatusCode::CREATED,Json(AllocationResponse{id,size_bytes:request.size_bytes})).into_response()
