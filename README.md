@@ -8,44 +8,74 @@
 
 ## Architecture
 
-RAM Connect can use a Windows control GUI with headless workers on Linux or Windows. The current release build produces **only the Linux headless worker**.
+RAM Connect supports a Windows control GUI with headless workers on Linux or Windows:
 
+- **Windows control PC:** Run `ramconnect.exe`. It provides the desktop GUI and runs a worker locally.
+- **Windows workers:** Run `ramconnect-node.exe`.
 - **Arch Linux workers:** Run the Linux `ramconnect-node` binary.
-- **Windows GUI and Windows workers:** Their source remains in the repository, but they are not compiled or published by the current build workflow.
 
-## Cross-compile Linux from Windows
+## Build on Windows
 
-This builds the Linux executable directly on Windows. It does not use WSL or Docker.
+Install stable Rust from https://rustup.rs and Zig for Windows. Add `zig.exe` to PATH, then reopen CMD in the repository root.
 
-1. Install stable Rust from https://rustup.rs.
-2. Install Zig for Windows and add `zig.exe` to your PATH.
-3. Open a new CMD window in the repository root.
-4. Run:
+### Build everything
+
+Run:
 
 ```cmd
 build-all.cmd
 ```
 
-The script installs `cargo-zigbuild` if needed, adds the Rust Linux target, and cross-compiles only the headless Linux worker.
+This builds the Windows GUI, Windows worker, and Linux headless worker.
+
+Outputs:
+
+```
+target/release/ramconnect.exe
+target/release/ramconnect-node.exe
+target/x86_64-unknown-linux-gnu/release/ramconnect-node
+```
+
+### Build Linux only
+
+Run:
+
+```cmd
+build-linux.cmd
+```
+
+This cross-compiles only the Linux headless worker. It does not build the Windows GUI or Windows worker.
 
 Output:
 
 ```
-target\x86_64-unknown-linux-gnu\release\ramconnect-node
+target/x86_64-unknown-linux-gnu/release/ramconnect-node
 ```
 
-Copy that binary to the Arch Linux machine and run:
+Both scripts compile on Windows. The Linux output is an x86_64 Linux executable using the GNU ABI; it is not a Windows executable. The Linux build uses `cargo-zigbuild`, which the scripts install if it is missing, plus Zig.
+
+## Run
+
+On the Windows control PC:
+
+```cmd
+target\release\ramconnect.exe
+```
+
+On an additional Windows worker:
+
+```cmd
+target\release\ramconnect-node.exe
+```
+
+On each Arch Linux worker, copy the Linux binary and run:
 
 ```bash
 chmod +x ./ramconnect-node
 ./ramconnect-node
 ```
 
-The output targets x86_64 Linux using the GNU ABI. The build host is Windows; the resulting executable is for Linux, not Windows.
-
-## Build directly on Arch Linux
-
-Alternatively, install Rust on Arch and run:
+You can also build directly on Arch Linux:
 
 ```bash
 cargo build --release --bin ramconnect-node
