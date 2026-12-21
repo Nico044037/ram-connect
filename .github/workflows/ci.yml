@@ -31,8 +31,6 @@ jobs:
         with:
           name: ram-connect-${{ runner.os }}-${{ runner.arch }}
           path: |
-            target/release/ramd*
-            target/release/ramconnect-gui*
-            target/release/contributor*
-            target/release/organizer*
+            target/release/ramconnect*
+            target/release/ramconnect-node*
           if-no-files-found: error
