@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 const DEFAULT_POOL_PERCENT: usize = 70;
 const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
+// Bound each allocation request so one client cannot reserve the whole pool.
+const MAX_SINGLE_ALLOCATION_BYTES: usize = 256 * 1024 * 1024;
 const DEFAULT_PORT: u16 = 8765;
 const DISCOVERY_REQUEST: &[u8] = b"RAMCONNECT_DISCOVER_V1";
 
@@ -99,7 +101,7 @@ fn current_status(state: &AppState) -> StatusResponse {
         allocated_bytes: pool.allocated_bytes,
         allocation_count: pool.allocations.len(),
         max_pool_bytes: state.max_pool_bytes,
-        max_allocation_bytes: state.max_pool_bytes,
+        max_allocation_bytes: MAX_SINGLE_ALLOCATION_BYTES.min(state.max_pool_bytes),
         accepting_allocations: state.accepting_allocations.load(Ordering::Relaxed),
     }
 }
@@ -161,8 +163,11 @@ async fn allocate(
     if !state.accepting_allocations.load(Ordering::Relaxed) {
         return error(StatusCode::SERVICE_UNAVAILABLE, "node is disabled for new allocations");
     }
-    if request.size_bytes == 0 || request.size_bytes > state.max_pool_bytes {
-        return error(StatusCode::BAD_REQUEST, "allocation must be between 1 byte and the configured pool limit");
+    if request.size_bytes == 0 || request.size_bytes > MAX_SINGLE_ALLOCATION_BYTES {
+        return error(StatusCode::BAD_REQUEST, "allocation must be between 1 byte and 256 MiB");
+    }
+    if request.size_bytes > state.max_pool_bytes {
+        return error(StatusCode::INSUFFICIENT_STORAGE, "allocation exceeds this node's configured pool limit");
     }
     let mut pool = state.pool.lock().unwrap();
     let total = match pool.allocated_bytes.checked_add(request.size_bytes) {
