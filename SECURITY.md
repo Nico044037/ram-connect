@@ -31,3 +31,24 @@ A future implementation must provide all of the following before any memory endp
 ## Reporting
 
 Do not expose the old network ports to untrusted networks. Report security issues privately to the repository owner before publishing exploit details.
+
+
+## Experimental remote-memory API (v0.2)
+
+The new `ramd` daemon is separate from the legacy disabled transports.
+
+- It binds to loopback only (`127.0.0.1`); do not change this to a public bind.
+- Requests require a bearer token of at least 32 characters. The daemon stores
+  a SHA-256 digest for comparison and uses that digest as the allocation owner.
+- Allocation size, total pool size, transfer size, and read/write bounds are
+  limited and checked.
+- The intended LAN path is an SSH local port forward. Do not send the bearer
+  token over an untrusted plain-HTTP network connection.
+- This is an experimental API, not a fully audited security boundary. Protect
+  the host account and SSH credentials, keep tokens private, and do not expose
+  the daemon directly to the internet.
+- Allocations are volatile. A daemon crash or host restart loses them.
+
+The API does not provide transparent system paging. See
+`docs/SYSTEM_MEMORY.md` for platform-specific limitations. Do not configure
+a RAM Connect endpoint as a pagefile or swap device.
