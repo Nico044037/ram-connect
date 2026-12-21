@@ -106,8 +106,9 @@ fn current_status(state: &AppState) -> StatusResponse {
     }
 }
 
-fn start_discovery_responder(state: AppState, port: u16) -> Result<(), Box<dyn std::error::Error>> {
-    let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)))?;
+fn start_discovery_responder(state: AppState, ip: IpAddr, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    // Bind discovery to the same private interface as the HTTP API.
+    let socket = UdpSocket::bind(SocketAddr::new(ip, port))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
     thread::Builder::new()
         .name("ramconnect-lan-discovery".into())
@@ -276,7 +277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_pool_bytes,
         pool: Arc::new(Mutex::new(Pool { allocated_bytes: 0, allocations: HashMap::new() })),
     };
-    start_discovery_responder(state.clone(), port)?;
+    start_discovery_responder(state.clone(), ip, port)?;
     let app = Router::new()
         .route("/v1/status", get(status))
         .route("/v1/compute/devices", get(compute_devices))
