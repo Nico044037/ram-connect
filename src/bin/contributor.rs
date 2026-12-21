@@ -109,13 +109,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SECURITY: TCP, QUIC and raw UDP memory listeners are intentionally not started.
     // The previous wire protocols allowed unauthenticated arbitrary memory reads/writes.
 
+    // Safe-local mode exposes read-only status only. Pairing, memory writes,
+    // mounting, and flushing remain unavailable until the authenticated protocol ships.
     let app = Router::new()
-        .route("/", get(serve_dashboard_html))
+        .route("/", get(safe_mode_page))
         .route("/api/status", get(get_status))
-        .route("/api/join", post(join_organizer))
-        .route("/api/disconnect", post(disconnect_organizer))
-        .route("/api/flush", post(flush_memory))
-        .route("/api/local-mount", post(handle_local_mount))
         .with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], web_port));
@@ -418,6 +416,17 @@ async fn run_tcp_server(state: ContributorState) -> Result<(), Box<dyn std::erro
             }
         });
     }
+}
+
+async fn safe_mode_page() -> Html<&'static str> {
+    Html(r#"<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>RAM Connect — Safe Local Mode</title>
+    <body style="font:16px system-ui;max-width:760px;margin:12vh auto;padding:24px;background:#10131a;color:#eef">
+    <h1>RAM Connect</h1><h2>Safe local mode</h2>
+    <p>This build does not expose a network memory listener and does not reserve system RAM.</p>
+    <p>Device pairing, remote memory access, file offload, and system swap are disabled until authenticated transport and isolation are implemented.</p>
+    <p>Status endpoint: <code>/api/status</code></p></body></html>"#)
 }
 
 async fn get_status(State(state): State<ContributorState>) -> impl IntoResponse {
