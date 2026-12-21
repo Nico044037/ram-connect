@@ -14,7 +14,9 @@ memory. It does not merge physical RAM or change operating-system swap.
 - No cloud service, account, mesh secret, router port forwarding, or public
   listener is required.
 
-Every peer learns all advertised private IP addresses for each discovered node and can use those addresses as alternate routes to that node. Multiple addresses on one PC do not multiply its RAM; they all expose the same allocation pool. A peer can only reach an address when the LAN routing/firewall permits it.\n\nThe private LAN is the trust boundary. The API has no authentication by
+Every peer learns all advertised private IP addresses for each discovered node and can use those addresses as alternate routes to that node. Multiple addresses on one PC do not multiply its RAM; they all expose the same allocation pool. A peer can only reach an address when the LAN routing/firewall permits it.
+
+The private LAN is the trust boundary. The API has no authentication by
 design: every device on that LAN can inspect node status, allocate memory,
 read/write allocations if it knows their IDs, and enable/disable allocation
 acceptance. Use only on a trusted network. Do not forward TCP or UDP port 8765
