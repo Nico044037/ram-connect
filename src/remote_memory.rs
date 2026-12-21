@@ -1,5 +1,4 @@
 use reqwest::{Client, StatusCode};
-use crate::{compute::ComputeDevice, compute_jobs::VectorAddResponse};
 use serde::{Deserialize, Serialize};
 use std::{error::Error, net::IpAddr};
 
@@ -58,19 +57,6 @@ impl RamClient {
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(method, format!("{}{}", self.base_url, path))
-    }
-
-    pub async fn vector_add(&self, a: &[f32], b: &[f32]) -> RamResult<VectorAddResponse> {
-        #[derive(Serialize)]
-        struct Request<'a> { a: &'a [f32], b: &'a [f32] }
-        let response = self.request(reqwest::Method::POST, "/v1/compute/vector-add")
-            .json(&Request { a, b }).send().await?;
-        Ok(check(response).await?.json().await?)
-    }
-
-    pub async fn compute_devices(&self) -> RamResult<Vec<ComputeDevice>> {
-        let response = self.request(reqwest::Method::GET, "/v1/compute/devices").send().await?;
-        Ok(check(response).await?.json().await?)
     }
 
     pub async fn status(&self) -> RamResult<PoolStatus> {
@@ -139,7 +125,6 @@ async fn check(response: reqwest::Response) -> RamResult<reqwest::Response> {
 }
 
 /// A logical pool spanning several RAM Connect nodes.
-/// Each allocation lives on exactly one node; calls route through its index.
 pub struct RamMesh {
     nodes: Vec<RamClient>,
 }
@@ -151,6 +136,20 @@ pub struct MeshAllocation {
     pub size_bytes: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshSegment {
+    pub node_index: usize,
+    pub id: String,
+    pub offset: usize,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistributedAllocation {
+    pub size_bytes: usize,
+    pub segments: Vec<MeshSegment>,
+}
+
 impl RamMesh {
     pub fn new(nodes: Vec<RamClient>) -> RamResult<Self> {
         if nodes.is_empty() {
@@ -159,21 +158,106 @@ impl RamMesh {
         Ok(Self { nodes })
     }
 
-    /// Splits independent vector-add work across the configured nodes.
-    pub async fn vector_add(&self, a: &[f32], b: &[f32]) -> RamResult<Vec<f32>> {
-        if a.len() != b.len() || a.is_empty() { return Err("vector inputs must be non-empty and equal length".into()); }
-        let chunk_size = (a.len() + self.nodes.len() - 1) / self.nodes.len();
-        let mut output = Vec::with_capacity(a.len());
-        for (index, node) in self.nodes.iter().enumerate() {
-            let start = index * chunk_size;
-            if start >= a.len() { break; }
-            let end = (start + chunk_size).min(a.len());
-            let response = node.vector_add(&a[start..end], &b[start..end]).await?;
-            output.extend(response.result);
+    /// Distributes one logical memory region over all available nodes.
+    /// Each segment is an ordinary allocation on exactly one node.
+    pub async fn allocate_distributed(&self, size_bytes: usize) -> RamResult<DistributedAllocation> {
+        if size_bytes == 0 {
+            return Err("Distributed allocation size must be greater than zero.".into());
         }
+        let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Ok(status) = node.status().await {
+                let free = status.max_pool_bytes.saturating_sub(status.allocated_bytes);
+                if status.accepting_allocations && free > 0 && status.max_allocation_bytes > 0 {
+                    candidates.push((index, free, status.max_allocation_bytes));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut remaining = size_bytes;
+        let mut segments: Vec<MeshSegment> = Vec::new();
+        for (node_index, mut free, max_single) in candidates {
+            while remaining > 0 && free > 0 {
+                let chunk = remaining.min(free).min(max_single);
+                match self.nodes[node_index].allocate(chunk).await {
+                    Ok(block) => {
+                        segments.push(MeshSegment {
+                            node_index,
+                            id: block.id,
+                            offset: 0,
+                            size_bytes: block.size_bytes,
+                        });
+                        remaining -= block.size_bytes;
+                        free = free.saturating_sub(block.size_bytes);
+                    }
+                    Err(_) => break,
+                }
+            }
+            if remaining == 0 { break; }
+        }
+        if remaining > 0 {
+            for segment in &segments {
+                let _ = self.nodes[segment.node_index].free(&segment.id).await;
+            }
+            return Err(format!("Insufficient connected RAM capacity; {} bytes could not be allocated.", remaining).into());
+        }
+        Ok(DistributedAllocation { size_bytes, segments })
+    }
+
+    pub async fn write_distributed(&self, allocation: &DistributedAllocation, offset: usize, data: &[u8]) -> RamResult<()> {
+        let end = offset.checked_add(data.len()).ok_or("write range overflow")?;
+        if end > allocation.size_bytes { return Err("write exceeds distributed allocation bounds".into()); }
+        for segment in &allocation.segments {
+            let seg_start = segment.offset;
+            let seg_end = seg_start + segment.size_bytes;
+            let overlap_start = offset.max(seg_start);
+            let overlap_end = end.min(seg_end);
+            if overlap_start < overlap_end {
+                let source_start = overlap_start - offset;
+                let source_end = overlap_end - offset;
+                self.nodes[segment.node_index]
+                    .write(&segment.id, overlap_start - seg_start, &data[source_start..source_end])
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn read_distributed(&self, allocation: &DistributedAllocation, offset: usize, length: usize) -> RamResult<Vec<u8>> {
+        let end = offset.checked_add(length).ok_or("read range overflow")?;
+        if length == 0 || end > allocation.size_bytes { return Err("read exceeds distributed allocation bounds".into()); }
+        let mut output = vec![0u8; length];
+        let mut copied = 0usize;
+        for segment in &allocation.segments {
+            let seg_start = segment.offset;
+            let seg_end = seg_start + segment.size_bytes;
+            let overlap_start = offset.max(seg_start);
+            let overlap_end = end.min(seg_end);
+            if overlap_start < overlap_end {
+                let bytes = self.nodes[segment.node_index]
+                    .read(&segment.id, overlap_start - seg_start, overlap_end - overlap_start)
+                    .await?;
+                let dest_start = overlap_start - offset;
+                output[dest_start..dest_start + bytes.len()].copy_from_slice(&bytes);
+                copied += bytes.len();
+            }
+        }
+        if copied != length { return Err("distributed allocation contains a missing segment".into()); }
         Ok(output)
     }
 
+    pub async fn free_distributed(&self, allocation: &DistributedAllocation) -> RamResult<()> {
+        let mut first_error: Option<String> = None;
+        for segment in &allocation.segments {
+            if let Err(error) = self.nodes[segment.node_index].free(&segment.id).await {
+                if first_error.is_none() { first_error = Some(error.to_string()); }
+            }
+        }
+        if let Some(error) = first_error { return Err(error.into()); }
+        Ok(())
+    }
+
+    /// Allocates one block on the node with the most available capacity.
     pub async fn allocate(&self, size_bytes: usize) -> RamResult<MeshAllocation> {
         let mut candidates: Vec<(usize, usize)> = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
@@ -188,11 +272,7 @@ impl RamMesh {
         let mut last_error = String::from("No enabled RAM node has enough free capacity.");
         for (node_index, _) in candidates {
             match self.nodes[node_index].allocate(size_bytes).await {
-                Ok(allocation) => return Ok(MeshAllocation {
-                    node_index,
-                    id: allocation.id,
-                    size_bytes: allocation.size_bytes,
-                }),
+                Ok(allocation) => return Ok(MeshAllocation { node_index, id: allocation.id, size_bytes: allocation.size_bytes }),
                 Err(error) => last_error = error.to_string(),
             }
         }
