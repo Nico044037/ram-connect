@@ -19,7 +19,8 @@
   router port forwarding, or public-facing listener.
 - One configured port number: TCP 8765 for the API and UDP 8765 for discovery.
 - Live node RAM statistics, new-node notifications, and a per-node control to
-  stop new allocations on a selected node.
+  stop new allocations on a selected node. Individual allocation requests are
+  capped at 256 MiB; larger working sets can be built from multiple blocks.
 
 **Important:** this is application-managed remote memory, not merged physical
 RAM. Programs must explicitly use the API. Remote memory has network latency.
