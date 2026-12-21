@@ -8,13 +8,13 @@ memory. It does not merge physical RAM or change operating-system swap.
 - TCP port **8765**: HTTP API.
 - UDP port **8765**: LAN discovery request/reply.
 - Discovery request payload: `RAMCONNECT_DISCOVER_V1`.
-- Discovery responses are JSON node status records.
-- The daemon binds its HTTP API to a detected private IPv4 address only.
-- UDP discovery ignores requests from non-private source addresses.
+- Discovery responses are JSON node status records containing the complete list of private IPv4 addresses and the API port.
+- The daemon enumerates every private IPv4 interface and binds the HTTP API on each reachable address.
+- UDP discovery responders run on every private IPv4 interface and ignore requests from non-private source addresses. The GUI sends discovery broadcasts separately on every private IPv4 interface.
 - No cloud service, account, mesh secret, router port forwarding, or public
   listener is required.
 
-The private LAN is the trust boundary. The API has no authentication by
+Every peer learns all advertised private IP addresses for each discovered node and can use those addresses as alternate routes to that node. Multiple addresses on one PC do not multiply its RAM; they all expose the same allocation pool. A peer can only reach an address when the LAN routing/firewall permits it.\n\nThe private LAN is the trust boundary. The API has no authentication by
 design: every device on that LAN can inspect node status, allocate memory,
 read/write allocations if it knows their IDs, and enable/disable allocation
 acceptance. Use only on a trusted network. Do not forward TCP or UDP port 8765
