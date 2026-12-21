@@ -29,6 +29,10 @@ pub struct PoolStatus {
     pub max_pool_bytes: usize,
     pub max_allocation_bytes: usize,
     pub accepting_allocations: bool,
+    #[serde(default)]
+    pub addresses: Vec<IpAddr>,
+    #[serde(default)]
+    pub api_port: u16,
 }
 
 impl RamClient {
