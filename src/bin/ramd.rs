@@ -255,8 +255,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node_name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "RAM Connect node".into());
+    let node_id = format!("{}@{}", node_name, ip);
     let state = AppState {
-        node_id: Uuid::new_v4().to_string(),
+        node_id,
         node_name,
         accepting_allocations: Arc::new(AtomicBool::new(true)),
         max_pool_bytes,
