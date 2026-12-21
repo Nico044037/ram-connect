@@ -2,7 +2,7 @@ use eframe::egui;
 use ram_connect_poc::{compute::ComputeDevice, remote_memory::{PoolStatus, RamClient}};
 use std::{
     collections::HashMap,
-    net::UdpSocket,
+    net::{IpAddr, SocketAddr, UdpSocket},
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -14,6 +14,7 @@ const DISCOVERY_REQUEST: &[u8] = b"RAMCONNECT_DISCOVER_V1";
 
 struct Node {
     endpoint: String,
+    endpoints: Vec<String>,
     client: RamClient,
     status: PoolStatus,
     last_seen: Instant,
@@ -23,6 +24,7 @@ struct Node {
 
 struct DiscoveryRecord {
     endpoint: String,
+    endpoints: Vec<String>,
     status: PoolStatus,
 }
 
@@ -39,47 +41,70 @@ struct RamConnectApp {
 }
 
 fn start_discovery(sender: Sender<DiscoveryRecord>) {
-    thread::Builder::new()
-        .name("ramconnect-discovery".into())
-        .spawn(move || {
-            let socket = match UdpSocket::bind("0.0.0.0:0") {
-                Ok(socket) => socket,
-                Err(error) => {
-                    eprintln!("RAM Connect discovery socket: {error}");
+    // Probe every private IPv4 interface separately. This avoids relying on the
+    // OS choosing the correct NIC for the limited-broadcast address.
+    let interfaces = match if_addrs::get_if_addrs() {
+        Ok(items) => items,
+        Err(error) => {
+            eprintln!("RAM Connect interface enumeration failed: {error}");
+            return;
+        }
+    };
+    for interface in interfaces {
+        let if_addrs::IfAddr::V4(v4) = interface.addr else { continue };
+        if !v4.ip.is_private() || v4.ip.is_loopback() || v4.ip.is_unspecified() { continue; }
+        let bind_ip = IpAddr::V4(v4.ip);
+        let broadcast_ip = IpAddr::V4(v4.broadcast.unwrap_or(std::net::Ipv4Addr::BROADCAST));
+        let sender = sender.clone();
+        thread::Builder::new()
+            .name(format!("ramconnect-discovery-{}", v4.ip))
+            .spawn(move || {
+                let socket = match UdpSocket::bind(SocketAddr::new(bind_ip, 0)) {
+                    Ok(socket) => socket,
+                    Err(error) => {
+                        eprintln!("RAM Connect discovery bind on {bind_ip}: {error}");
+                        return;
+                    }
+                };
+                if let Err(error) = socket.set_broadcast(true) {
+                    eprintln!("RAM Connect broadcast setup on {bind_ip}: {error}");
                     return;
                 }
-            };
-            let _ = socket.set_broadcast(true);
-            let _ = socket.set_read_timeout(Some(Duration::from_millis(900)));
-            let mut buffer = [0u8; 8192];
-            loop {
-                let _ = socket.send_to(DISCOVERY_REQUEST, format!("255.255.255.255:{PORT}"));
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while Instant::now() < deadline {
-                    match socket.recv_from(&mut buffer) {
-                        Ok((length, source)) => {
-                            let status = match serde_json::from_slice::<PoolStatus>(&buffer[..length]) {
-                                Ok(status) => status,
-                                Err(_) => continue,
-                            };
-                            let endpoint = format!("http://{}:{PORT}", source.ip());
-                            if let Ok(client) = RamClient::new(endpoint.clone(), "") {
-                                let _ = client;
-                                if sender.send(DiscoveryRecord { endpoint, status }).is_err() {
+                let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut buffer = [0u8; 8192];
+                loop {
+                    let target = SocketAddr::new(broadcast_ip, PORT);
+                    let _ = socket.send_to(DISCOVERY_REQUEST, target);
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < deadline {
+                        match socket.recv_from(&mut buffer) {
+                            Ok((length, source)) => {
+                                let status = match serde_json::from_slice::<PoolStatus>(&buffer[..length]) {
+                                    Ok(status) => status,
+                                    Err(_) => continue,
+                                };
+                                let port = if status.api_port == 0 { PORT } else { status.api_port };
+                                let mut ips = status.addresses.iter().copied().collect::<Vec<IpAddr>>();
+                                if !ips.contains(&source.ip()) { ips.push(source.ip()); }
+                                let endpoints = ips.into_iter()
+                                    .map(|ip| format!("http://{ip}:{port}"))
+                                    .collect::<Vec<_>>();
+                                let endpoint = format!("http://{}:{port}", source.ip());
+                                if sender.send(DiscoveryRecord { endpoint, endpoints, status }).is_err() {
                                     return;
                                 }
                             }
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    || error.kind() == std::io::ErrorKind::TimedOut => break,
+                            Err(_) => break,
                         }
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                || error.kind() == std::io::ErrorKind::TimedOut => break,
-                        Err(_) => break,
                     }
+                    thread::sleep(Duration::from_secs(2));
                 }
-                thread::sleep(Duration::from_secs(2));
-            }
-        })
-        .expect("start LAN discovery thread");
+            })
+            .expect("start interface discovery thread");
+    }
 }
 
 fn start_local_daemon() -> String {
@@ -137,6 +162,7 @@ impl RamConnectApp {
                 let notification = {
                     let entry = self.nodes.entry(id.clone()).or_insert_with(|| Node {
                         endpoint: record.endpoint.clone(),
+                        endpoints: record.endpoints.clone(),
                         client: client.clone(),
                         status: record.status.clone(),
                         last_seen: Instant::now(),
@@ -144,6 +170,7 @@ impl RamConnectApp {
                         compute_devices: Vec::new(),
                     });
                     entry.endpoint = record.endpoint;
+                    entry.endpoints = record.endpoints;
                     entry.client = client;
                     entry.status = record.status;
                     entry.last_seen = Instant::now();
@@ -297,15 +324,17 @@ impl eframe::App for RamConnectApp {
                 (
                     node.status.node_name.clone(),
                     node.endpoint.clone(),
+                    node.endpoints.clone(),
                     node.last_seen.elapsed().as_secs(),
                     node.error.clone(),
                     node.status.accepting_allocations,
                     node.compute_devices.clone(),
                 )
             });
-            if let Some((name, endpoint, last_seen, error, accepting, compute_devices)) = selected_snapshot {
+            if let Some((name, endpoint, endpoints, last_seen, error, accepting, compute_devices)) = selected_snapshot {
                 ui.heading(format!("Selected node: {name}"));
-                ui.label(format!("Endpoint: {endpoint}"));
+                ui.label(format!("Active endpoint: {endpoint}"));
+                ui.label(format!("All advertised IPs: {}", endpoints.iter().map(|e| e.trim_start_matches("http://")).collect::<Vec<_>>().join("  |  ")));
                 ui.label(format!("Last discovered: {last_seen} seconds ago"));
                 if let Some(error) = error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -352,7 +381,7 @@ impl eframe::App for RamConnectApp {
             if self.api_open {
                 ui.separator();
                 ui.heading("RAM Connect API");
-                ui.label("Each node exposes its API on its private LAN IP, TCP port 8765. Discovery uses UDP port 8765.");
+                ui.label("Each node advertises every private IPv4 address on every interface. All advertised IPs reach the same node RAM pool; TCP API and UDP discovery use the same port number.");
                 egui::Grid::new("api_grid").striped(true).show(ui, |ui| {
                     ui.strong("Method"); ui.strong("Path"); ui.strong("Purpose"); ui.end_row();
                     ui.label("GET"); ui.monospace("/v1/status"); ui.label("Node and memory statistics"); ui.end_row();
