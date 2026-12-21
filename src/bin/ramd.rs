@@ -34,6 +34,8 @@ struct AppState {
     node_name: String,
     accepting_allocations: Arc<AtomicBool>,
     max_pool_bytes: usize,
+    addresses: Vec<IpAddr>,
+    api_port: u16,
     pool: Arc<Mutex<Pool>>,
 }
 
@@ -60,6 +62,8 @@ struct StatusResponse {
     max_pool_bytes: usize,
     max_allocation_bytes: usize,
     accepting_allocations: bool,
+    addresses: Vec<IpAddr>,
+    api_port: u16,
 }
 #[derive(Deserialize)]
 struct AllocateRequest {
@@ -78,15 +82,23 @@ fn error(status: StatusCode, message: &'static str) -> Response {
     (status, message).into_response()
 }
 
-fn private_lan_ip() -> Result<IpAddr, Box<dyn std::error::Error>> {
-    for (_, ip) in local_ip_address::list_afinet_netifas()? {
-        if let IpAddr::V4(v4) = ip {
-            if v4.is_private() {
-                return Ok(IpAddr::V4(v4));
+fn private_lan_ips() -> Result<Vec<IpAddr>, Box<dyn std::error::Error>> {
+    let mut addresses = Vec::new();
+    for interface in if_addrs::get_if_addrs()? {
+        if let if_addrs::IfAddr::V4(v4) = interface.addr {
+            if v4.ip.is_private() && !v4.ip.is_loopback() && !v4.ip.is_unspecified() {
+                let ip = IpAddr::V4(v4.ip);
+                if !addresses.contains(&ip) {
+                    addresses.push(ip);
+                }
             }
         }
     }
-    Err("No private IPv4 LAN interface found. Connect to a private network first.".into())
+    addresses.sort_by_key(|ip| match ip { IpAddr::V4(v4) => u32::from(*v4), _ => 0 });
+    if addresses.is_empty() {
+        return Err("No private IPv4 LAN interfaces found. Connect to a private network first.".into());
+    }
+    Ok(addresses)
 }
 
 fn current_status(state: &AppState) -> StatusResponse {
@@ -103,6 +115,8 @@ fn current_status(state: &AppState) -> StatusResponse {
         max_pool_bytes: state.max_pool_bytes,
         max_allocation_bytes: MAX_SINGLE_ALLOCATION_BYTES.min(state.max_pool_bytes),
         accepting_allocations: state.accepting_allocations.load(Ordering::Relaxed),
+        addresses: state.addresses.clone(),
+        api_port: state.api_port,
     }
 }
 
@@ -263,7 +277,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let ip = private_lan_ip()?;
+    let addresses = private_lan_ips()?;
+    let primary_ip = addresses[0];
     let mut system = System::new();
     system.refresh_memory();
     let default_pool = system.available_memory().saturating_mul(DEFAULT_POOL_PERCENT as u64) / 100;
@@ -277,15 +292,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node_name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "RAM Connect node".into());
-    let node_id = format!("{}@{}", node_name, ip);
+    let node_id = format!("{}@{}", node_name, primary_ip);
     let state = AppState {
         node_id,
         node_name,
         accepting_allocations: Arc::new(AtomicBool::new(true)),
         max_pool_bytes,
+        addresses: addresses.clone(),
+        api_port: port,
         pool: Arc::new(Mutex::new(Pool { allocated_bytes: 0, allocations: HashMap::new() })),
     };
-    start_discovery_responder(state.clone(), ip, port)?;
+
+    // One UDP responder and one TCP API listener for every private IPv4 interface.
+    // All interfaces share the same port number, while retaining a single RAM pool.
+    for ip in &addresses {
+        start_discovery_responder(state.clone(), *ip, port)?;
+    }
+
     let app = Router::new()
         .route("/v1/status", get(status))
         .route("/v1/compute/devices", get(compute_devices))
@@ -296,13 +319,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/allocations/:id/:offset", put(write).get(read))
         .layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES))
         .with_state(state);
-    let address = SocketAddr::new(ip, port);
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    println!("RAM Connect LAN node listening on http://{address}");
-    println!("TCP API + UDP discovery share port {port}; private IPv4 interface only.");
+
+    let mut listeners = 0usize;
+    for ip in &addresses {
+        let address = SocketAddr::new(*ip, port);
+        match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => {
+                listeners += 1;
+                let app_for_interface = app.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = axum::serve(listener, app_for_interface).await {
+                        eprintln!("RAM Connect listener stopped: {error}");
+                    }
+                });
+                println!("RAM Connect API listening on http://{address}");
+            }
+            Err(error) => eprintln!("Could not bind API on {address}: {error}"),
+        }
+    }
+    if listeners == 0 {
+        return Err("Could not bind RAM Connect API on any private LAN interface.".into());
+    }
+    println!("Node addresses advertised to every peer: {}", addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
+    println!("TCP API + UDP discovery use port {port} on every private IPv4 interface.");
+    println!("All interfaces expose the same local RAM pool; addresses are alternate routes, not extra RAM.");
     println!("Pool quota: {} MiB (70% of available RAM at startup).", max_pool_bytes / 1024 / 1024);
     println!("No authentication: every device on this trusted private LAN can use this node.");
-    println!("Native CPU compute endpoint: POST /v1/compute/vector-add (max 32000 elements).");
-    axum::serve(listener, app).await?;
+    tokio::signal::ctrl_c().await?;
     Ok(())
 }
