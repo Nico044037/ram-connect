@@ -62,3 +62,57 @@ async fn check(response: reqwest::Response) -> RamResult<reqwest::Response> {
     let message = response.text().await.unwrap_or_default();
     Err(format!("RAM Connect returned HTTP {}: {}", status, message).into())
 }
+
+/// A logical pool spanning several RAM Connect nodes.
+/// Each allocation lives on exactly one node; calls route through its index.
+pub struct RamMesh { nodes: Vec<RamClient> }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeshAllocation {
+    pub node_index: usize,
+    pub id: String,
+    pub size_bytes: usize,
+}
+
+impl RamMesh {
+    pub fn new(nodes: Vec<RamClient>) -> RamResult<Self> {
+        if nodes.is_empty() { return Err("RamMesh requires at least one node.".into()); }
+        Ok(Self { nodes })
+    }
+
+    pub async fn allocate(&self, size_bytes: usize) -> RamResult<MeshAllocation> {
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Ok(status) = node.status().await {
+                let free = status.max_pool_bytes.saturating_sub(status.allocated_bytes);
+                if free >= size_bytes { candidates.push((index, status.allocated_bytes)); }
+            }
+        }
+        candidates.sort_by_key(|candidate| candidate.1);
+        let mut last_error = String::from("No connected RAM node has enough free capacity.");
+        for (node_index, _) in candidates {
+            match self.nodes[node_index].allocate(size_bytes).await {
+                Ok(allocation) => return Ok(MeshAllocation {
+                    node_index, id: allocation.id, size_bytes: allocation.size_bytes,
+                }),
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+        Err(last_error.into())
+    }
+
+    pub async fn write(&self, allocation: &MeshAllocation, offset: usize, data: &[u8]) -> RamResult<()> {
+        let node = self.nodes.get(allocation.node_index).ok_or("Invalid mesh node index")?;
+        node.write(&allocation.id, offset, data).await
+    }
+
+    pub async fn read(&self, allocation: &MeshAllocation, offset: usize, length: usize) -> RamResult<Vec<u8>> {
+        let node = self.nodes.get(allocation.node_index).ok_or("Invalid mesh node index")?;
+        node.read(&allocation.id, offset, length).await
+    }
+
+    pub async fn free(&self, allocation: &MeshAllocation) -> RamResult<()> {
+        let node = self.nodes.get(allocation.node_index).ok_or("Invalid mesh node index")?;
+        node.free(&allocation.id).await
+    }
+}
