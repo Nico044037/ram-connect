@@ -4,7 +4,7 @@ use std::thread;
 
 pub const MAX_VECTOR_ELEMENTS: usize = 32_000;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct VectorAddRequest {
     pub a: Vec<f32>,
     pub b: Vec<f32>,
