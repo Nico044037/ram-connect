@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use sysinfo::System;
 use tokio::net::UdpSocket;
-use tower_http::cors::CorsLayer;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct ContributorNode {
@@ -133,9 +132,8 @@ fn get_local_lan_ip() -> String {
 }
 
 fn generate_join_code() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos();
-    format!("{:06X}", nanos % 0xFFFFFF)
+    // OS-seeded cryptographically secure randomness via rand::thread_rng.
+    format!("{:016X}", rand::random::<u64>())
 }
 
 fn get_host_ram_info(state: &OrganizerState) -> HostRamInfo {
@@ -177,7 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("👑 [RAM Connect Organizer] Control Plane Online!");
     println!("   - Network LAN IP         : {}", lan_ip);
     println!("   - Mesh Join Code         : {}", join_code);
-    println!("   - Web Control Dashboard  : http://{}:{}", lan_ip, web_port);
+    println!("   - Web Control Dashboard  : http://127.0.0.1:{}", web_port);
 
     let state = OrganizerState {
         nodes: Arc::new(Mutex::new(HashMap::new())),
