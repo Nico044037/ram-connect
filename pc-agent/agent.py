@@ -36,7 +36,6 @@ def allowed_apps():
                 "calculator": ["open", "-a", "Calculator"],
                 "finder": ["open", "-a", "Finder"]}
     return {"file-manager": ["xdg-open", os.path.expanduser("~")],
-            "terminal": ["x-terminal-emulator"],
             "text-editor": ["gedit"]}
 
 class AgentHandler(BaseHTTPRequestHandler):
