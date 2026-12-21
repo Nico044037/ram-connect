@@ -175,10 +175,10 @@ impl RamConnectApp {
                         error: None,
                     });
                     entry.endpoints = record.endpoints;
-                    if !entry.endpoints.contains(&entry.endpoint) {
-                        entry.endpoint = record.endpoint;
-                        entry.client = client;
-                    }
+                    // Every discovery reply proves this address is reachable on
+                    // the current LAN interface; prefer it as the active route.
+                    entry.endpoint = record.endpoint;
+                    entry.client = client;
                     entry.status = record.status;
                     entry.last_seen = Instant::now();
                     entry.error = None;
