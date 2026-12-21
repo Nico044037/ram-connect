@@ -1,137 +1,71 @@
 <div align="center">
 
-# RamConnect
+# RAM Connect
 
-**Cross-platform, application-managed remote memory over a private LAN.**
-
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
-![Language](https://img.shields.io/badge/implementation-Rust-orange)
+**Application-managed shared RAM pools over a private LAN, implemented in Rust.**
 
 </div>
 
-## Current architecture
+## Two-program architecture
 
-- Native Rust library: `RamClient` and multi-node `RamMesh`.
-- Native Rust memory service: `ramd`.
-- Native Rust desktop dashboard: `ramconnect-gui`.
-- Language-independent HTTP API for applications that explicitly integrate it.
-- Automatic LAN discovery; no manual IP entry, cloud service, mesh password,
-  router port forwarding, or public-facing listener.
-- One configured port number: TCP 8765 for the API and UDP 8765 for discovery.
-- Live node RAM statistics, new-node notifications, and a per-node control to
-  stop new allocations on a selected node. Individual allocation requests are
-  capped at 256 MiB; larger working sets can be built from multiple blocks.
+Build produces exactly two supported applications:
 
-**Important:** this is application-managed remote memory, not merged physical
-RAM. Programs must explicitly use the API. Remote memory has network latency.
+- **Leader / GUI — `ramconnect.exe`** (Linux: `ramconnect`). This is the only desktop GUI. The RAM service runs inside the same process; no separate daemon executable is required on the leader PC. The GUI continuously discovers headless workers and displays their memory status.
+- **Headless worker — `ramconnect-node.exe`** (Linux: `ramconnect-node`). Run this on every additional PC. It starts the RAM API and UDP discovery service without a GUI.
+
+Run the GUI on one PC only. Run the headless worker on the other PCs. All nodes must be on the same trusted private LAN. Discovery continues automatically, so nodes started later appear in the GUI.
 
 ## Build
 
-Install the stable Rust toolchain on Windows, then run the one-command builder from the repository root:
+Install stable Rust, then run from the repository root:
 
 ```cmd
 build-all.cmd
 ```
 
-The script builds all four binaries for native Windows, then builds Linux using
-WSL2 (with Rust installed inside the WSL distribution) or Docker as a fallback.
-Outputs are kept separate to avoid cross-target Cargo cache collisions:
+Windows artifacts: `target\windows\release\`  
+Linux artifacts: `target\linux\release\`
 
-- Windows: `target\\windows\\release\\`
-- Linux: `target\\linux\\release\\`
+Linux builds use WSL2 with Rust installed in the WSL distribution, or Docker Desktop with Linux containers enabled.
 
-To build only the current operating system manually:
+## Run
 
-```sh
-cargo check --all-targets
-cargo test --all-targets
-cargo build --release --bins
+On the leader PC, run:
+
+```cmd
+ramconnect.exe
 ```
 
-Launch the GUI:
+On each worker PC, run:
 
-```sh
-cargo run --release --bin ramconnect-gui
+```cmd
+ramconnect-node.exe
 ```
 
-The GUI starts the adjacent `ramd` service automatically when the executable
-is available. Keep `ramd` beside `ramconnect-gui` when copying the binaries.
-The GUI broadcasts discovery separately on every private IPv4 interface and shows every advertised IP for each discovered PC, RAM capacity, available memory, pool usage and accepting/disabled state. The API listens on every private IPv4 address using the same port number.
-A new node triggers an in-app notification. The API explorer lists the
-available endpoints.
+Allow RAM Connect on the private-network firewall profile. The same numeric port, **8765**, is used for TCP API traffic and UDP discovery. Set `RAMCONNECT_PORT` to change the shared port. Set `RAMCONNECT_MAX_POOL_BYTES` to override the default 70% of available RAM pool quota.
 
-## Node configuration
+## What this does — and does not do
 
-The default port is 8765 for both TCP and UDP. Set `RAMCONNECT_PORT` to
-change the port number; the same number is used for both transports.
+This is **application-managed remote memory**, not merged physical RAM or system paging. Programs must explicitly use the HTTP API / Rust SDK. Network RAM has much higher latency than local RAM. Individual allocations are capped at 256 MiB; larger regions are composed of segments.
 
-By default, the pool quota is 70% of available physical RAM measured at daemon
-startup. Memory is allocated only when requested. Override the pool with
-`RAMCONNECT_MAX_POOL_BYTES`.
+The GUI currently discovers and queries workers directly over LAN broadcast. The GUI process hosts the leader PC's own RAM service, but there is not yet a server-side leader registry or proxy for every worker API request. Allocation orchestration in the GUI uses the discovered worker endpoints. Do not treat this version as a centralized authenticated cluster controller.
 
-Run a node manually if needed:
+## Security
 
-Windows PowerShell:
-```powershell
-.\target\release\ramd.exe
-```
+The API is unauthenticated by design and trusts the private LAN. Any device on that LAN can access RAM Connect services. Use only a trusted private network; never run it on public/guest Wi-Fi and **never port-forward port 8765 to the internet**.
 
-Linux/macOS:
-```sh
-./target/release/ramd
-```
+## Limitations
 
-## Security boundary
+- Allocations are volatile and lost when the service exits.
+- Disabling a node prevents new allocations but does not migrate existing ones.
+- Disconnected node allocations become unavailable.
+- No replication, persistence, crash recovery, or system paging.
+- Validate on all target operating systems and real multi-PC hardware before production use.
 
-The daemon binds its TCP API to every detected private IPv4 interface. UDP
-discovery replies only to private/loopback source addresses. The API is
-unauthenticated because the requested design trusts the private LAN: any
-device on that LAN can access the API and manage allocations. **Only use this
-on a trusted private network. Do not use guest/public Wi-Fi and never forward
-port 8765 from your router to the internet.** A private IP alone is not
-cryptographic authentication; other devices on the same LAN are inside this
-trust boundary.
+## API
 
-## Any programming language
-
-See [docs/REMOTE_MEMORY_API.md](docs/REMOTE_MEMORY_API.md) for the API,
-discovery protocol, curl examples, Rust SDK usage and limitations. Any
-language with an HTTP client can use the API; no Python runtime or Python
-source files are required.
-
-## Distributed RAM
-
-The GUI can reserve one logical allocation across all enabled, online PCs. The Rust SDK exposes `allocate_distributed`, `write_distributed`, `read_distributed` and `free_distributed`. Every discovered PC advertises all of its private IPv4 addresses; clients can fail over between those addresses. Multiple IPs on one PC are alternate routes to the same RAM pool, not additional capacity.
-
-## System-wide RAM / paging
-
-System paging is not implemented. Remote allocations are available only to
-applications that explicitly use the RAM Connect API.
-
-- Linux/Arch: remote paging needs a dedicated kernel/block-device backend;
-  zram is compressed local RAM, not remote RAM.
-- Windows: a supported signed driver or memory-manager integration is needed.
-- macOS: the OS controls its VM/swap subsystem and does not provide a supported
-  general-purpose third-party remote-swap interface.
-
-## Current limitations
-
-- Allocations are volatile and lost if the daemon exits.
-- Disabling a node stops new allocations but does not migrate existing ones.
-- A disconnected node's allocations become unavailable.
-- There is no replication, crash recovery, persistence, automatic eviction or
-  system paging.
-- This is still an evolving implementation; cross-platform CI and real
-  multi-machine integration tests must pass before calling it production-ready.
-
-## iOS companion
-
-The separate [ramconnect-ios](https://github.com/Nico044037/ramconnect-ios)
-repository contains a SwiftUI status-client scaffold. iOS does not permit
-third-party apps to expose physical iPhone RAM as general-purpose system RAM
-or OS swap for another device.
+See [docs/REMOTE_MEMORY_API.md](docs/REMOTE_MEMORY_API.md) for endpoints and SDK usage.
 
 ## License
 
-This project remains licensed under the GNU Affero General Public License v3.0.
-See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
