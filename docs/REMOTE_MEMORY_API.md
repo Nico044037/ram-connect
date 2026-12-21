@@ -46,7 +46,9 @@ The default port is 8765. Set `RAMCONNECT_PORT` to change it (the same value
 is used for TCP and UDP). The default memory pool is 70% of available physical
 RAM measured at daemon startup. Override it with
 `RAMCONNECT_MAX_POOL_BYTES`. Memory is allocated only when requested.
-Each read/write request is limited to 1 MiB.
+Each individual allocation request is limited to 256 MiB. Larger application
+working sets can be assembled from multiple allocations. Each read/write
+request is limited to 1 MiB.
 
 ## HTTP API
 
@@ -55,6 +57,7 @@ All endpoints are on `http://NODE_PRIVATE_IP:8765`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/status` | Node identity, total/available RAM, pool usage and accepting state |
+| GET | `/v1/compute/devices` | GPU/compute adapter inventory (detection only) |
 | POST | `/v1/node/accepting` | Enable or disable new allocations |
 | POST | `/v1/allocations` | Allocate a memory block |
 | PUT | `/v1/allocations/{id}/{offset}` | Write up to 1 MiB |
