@@ -171,11 +171,11 @@ impl RamConnectApp {
                 Ok(status) => {
                     node.status = status;
                     node.last_seen = Instant::now();
+                    node.error = None;
                     match self.runtime.block_on(node.client.compute_devices()) {
                         Ok(devices) => node.compute_devices = devices,
                         Err(error) => node.error = Some(format!("Compute inventory: {error}")),
                     }
-                    if node.error.is_none() { node.error = None; }
                 }
                 Err(error) => node.error = Some(error.to_string()),
             }
