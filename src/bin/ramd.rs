@@ -1,93 +1,282 @@
 use axum::{
- body::Bytes, extract::{DefaultBodyLimit, Path, Query, State},
- http::{header, HeaderMap, StatusCode}, response::{IntoResponse, Response},
- routing::{delete, get, post, put}, Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+    Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{collections::HashMap, net::SocketAddr, sync::{Arc, Mutex}};
-use subtle::ConstantTimeEq;
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::Duration,
+};
+use sysinfo::System;
 use uuid::Uuid;
-const DEFAULT_POOL_PERCENT: usize = 90;
+
+const DEFAULT_POOL_PERCENT: usize = 70;
 const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
-#[derive(Clone)] struct AppState { token_hash: [u8;32], max_pool_bytes: usize, pool: Arc<Mutex<Pool>> }
-struct Pool { allocated_bytes: usize, allocations: HashMap<String, AllocationData> }
-struct AllocationData { owner: String, bytes: Vec<u8> }
-#[derive(Serialize)] struct AllocationResponse { id: String, size_bytes: usize }
-#[derive(Serialize)] struct StatusResponse { allocated_bytes: usize, allocation_count: usize, max_pool_bytes: usize, max_allocation_bytes: usize }
-#[derive(Deserialize)] struct AllocateRequest { size_bytes: usize }
-#[derive(Deserialize)] struct ReadQuery { length: usize }
-fn error(status: StatusCode, message: &'static str) -> Response { (status, message).into_response() }
-fn owner_from_headers(headers: &HeaderMap, state: &AppState) -> Option<String> {
- let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
- let token = value.strip_prefix("Bearer ")?;
- let digest: [u8;32] = Sha256::digest(token.as_bytes()).into();
- if bool::from(digest.ct_eq(&state.token_hash)) { Some(hex::encode(digest)) } else { None }
+const DEFAULT_PORT: u16 = 8765;
+const DISCOVERY_REQUEST: &[u8] = b"RAMCONNECT_DISCOVER_V1";
+
+#[derive(Clone)]
+struct AppState {
+    node_id: String,
+    node_name: String,
+    accepting_allocations: Arc<AtomicBool>,
+    max_pool_bytes: usize,
+    pool: Arc<Mutex<Pool>>,
 }
-async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
- if owner_from_headers(&headers,&state).is_none() { return error(StatusCode::UNAUTHORIZED,"unauthorized"); }
- let pool=state.pool.lock().unwrap();
- Json(StatusResponse { allocated_bytes:pool.allocated_bytes, allocation_count:pool.allocations.len(),
- max_pool_bytes:state.max_pool_bytes,max_allocation_bytes:state.max_pool_bytes }).into_response()
+
+struct Pool {
+    allocated_bytes: usize,
+    allocations: HashMap<String, AllocationData>,
 }
-async fn allocate(State(state):State<AppState>,headers:HeaderMap,Json(request):Json<AllocateRequest>)->Response {
- let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
- if request.size_bytes==0 || request.size_bytes>state.max_pool_bytes { return error(StatusCode::BAD_REQUEST,"allocation must be between 1 byte and the configured pool limit"); }
- let mut pool=state.pool.lock().unwrap();
- let total=match pool.allocated_bytes.checked_add(request.size_bytes){Some(v)=>v,None=>return error(StatusCode::INSUFFICIENT_STORAGE,"pool size overflow")};
- if total>state.max_pool_bytes{return error(StatusCode::INSUFFICIENT_STORAGE,"pool quota exceeded");}
- let mut bytes=Vec::new();
- if bytes.try_reserve_exact(request.size_bytes).is_err(){return error(StatusCode::INSUFFICIENT_STORAGE,"allocation failed");}
- bytes.resize(request.size_bytes,0);
- let id=Uuid::new_v4().to_string();
- pool.allocations.insert(id.clone(),AllocationData{owner,bytes}); pool.allocated_bytes=total;
- (StatusCode::CREATED,Json(AllocationResponse{id,size_bytes:request.size_bytes})).into_response()
+struct AllocationData {
+    bytes: Vec<u8>,
 }
-async fn write(State(state):State<AppState>,headers:HeaderMap,Path((id,offset)):Path<(String,usize)>,body:Bytes)->Response {
- let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
- if body.is_empty() || body.len()>MAX_TRANSFER_BYTES{return error(StatusCode::PAYLOAD_TOO_LARGE,"write must contain 1 byte to 1 MiB");}
- let mut pool=state.pool.lock().unwrap();
- let allocation=match pool.allocations.get_mut(&id){Some(v) if v.owner==owner=>v,_=>return error(StatusCode::NOT_FOUND,"allocation not found")};
- let end=match offset.checked_add(body.len()){Some(v)=>v,None=>return error(StatusCode::RANGE_NOT_SATISFIABLE,"offset overflow")};
- if end>allocation.bytes.len(){return error(StatusCode::RANGE_NOT_SATISFIABLE,"write exceeds allocation bounds");}
- allocation.bytes[offset..end].copy_from_slice(&body); StatusCode::NO_CONTENT.into_response()
+#[derive(Serialize)]
+struct AllocationResponse {
+    id: String,
+    size_bytes: usize,
 }
-async fn read(State(state):State<AppState>,headers:HeaderMap,Path((id,offset)):Path<(String,usize)>,Query(query):Query<ReadQuery>)->Response {
- let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
- if query.length==0 || query.length>MAX_TRANSFER_BYTES{return error(StatusCode::BAD_REQUEST,"read length must be between 1 byte and 1 MiB");}
- let pool=state.pool.lock().unwrap();
- let allocation=match pool.allocations.get(&id){Some(v) if v.owner==owner=>v,_=>return error(StatusCode::NOT_FOUND,"allocation not found")};
- let end=match offset.checked_add(query.length){Some(v)=>v,None=>return error(StatusCode::RANGE_NOT_SATISFIABLE,"offset overflow")};
- if end>allocation.bytes.len(){return error(StatusCode::RANGE_NOT_SATISFIABLE,"read exceeds allocation bounds");}
- let mut response=allocation.bytes[offset..end].to_vec().into_response();
- response.headers_mut().insert(header::CONTENT_TYPE,"application/octet-stream".parse().unwrap()); response
+#[derive(Serialize, Clone)]
+struct StatusResponse {
+    node_id: String,
+    node_name: String,
+    total_memory_bytes: u64,
+    available_memory_bytes: u64,
+    allocated_bytes: usize,
+    allocation_count: usize,
+    max_pool_bytes: usize,
+    max_allocation_bytes: usize,
+    accepting_allocations: bool,
 }
-async fn free(State(state):State<AppState>,headers:HeaderMap,Path(id):Path<String>)->Response {
- let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
- let mut pool=state.pool.lock().unwrap();
- match pool.allocations.get(&id){Some(v) if v.owner==owner=>{},_=>return error(StatusCode::NOT_FOUND,"allocation not found")}
- if let Some(value)=pool.allocations.remove(&id){pool.allocated_bytes=pool.allocated_bytes.saturating_sub(value.bytes.len());}
- StatusCode::NO_CONTENT.into_response()
+#[derive(Deserialize)]
+struct AllocateRequest {
+    size_bytes: usize,
 }
-#[tokio::main] async fn main()->Result<(),Box<dyn std::error::Error>> {
- let token=std::env::var("RAMCONNECT_TOKEN").map_err(|_|"Set RAMCONNECT_TOKEN to a random secret of at least 32 characters")?;
- if token.len()<32{return Err("RAMCONNECT_TOKEN must contain at least 32 characters".into());}
- let mut system=sysinfo::System::new();
- system.refresh_memory();
- let available=system.available_memory();
- let default_pool=available.saturating_mul(DEFAULT_POOL_PERCENT as u64)/100;
- let max_pool_bytes=std::env::var("RAMCONNECT_MAX_POOL_BYTES").ok().and_then(|v|v.parse().ok()).unwrap_or_else(||usize::try_from(default_pool).unwrap_or(usize::MAX));
- if max_pool_bytes==0{return Err("RAMCONNECT_MAX_POOL_BYTES must be greater than zero".into());}
- let port:u16=std::env::args().nth(1).and_then(|v|v.parse().ok()).unwrap_or(8765);
- let state=AppState{token_hash:Sha256::digest(token.as_bytes()).into(),max_pool_bytes,
- pool:Arc::new(Mutex::new(Pool{allocated_bytes:0,allocations:HashMap::new()}))};
- let app=Router::new().route("/v1/status",get(status)).route("/v1/allocations",post(allocate))
- .route("/v1/allocations/:id",delete(free)).route("/v1/allocations/:id/:offset",put(write).get(read))
- .layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES)).with_state(state);
- let address=SocketAddr::from(([127,0,0,1],port));
- let listener=tokio::net::TcpListener::bind(address).await?;
- println!("RAM Connect memory node listening on http://{} (loopback only)",address);
- println!("Pool quota: {} MiB (90% of available RAM at startup unless overridden); max allocation: pool size; max transfer: 1 MiB",max_pool_bytes/1024/1024);
- println!("Connect other PCs through SSH. Do not bind this service publicly.");
- axum::serve(listener,app).await?; Ok(())
+#[derive(Deserialize)]
+struct ReadQuery {
+    length: usize,
+}
+#[derive(Deserialize)]
+struct AcceptingRequest {
+    accepting: bool,
+}
+
+fn error(status: StatusCode, message: &'static str) -> Response {
+    (status, message).into_response()
+}
+
+fn private_lan_ip() -> Result<IpAddr, Box<dyn std::error::Error>> {
+    let ip = local_ip_address::local_ip()?;
+    match ip {
+        IpAddr::V4(v4) if v4.is_private() => Ok(IpAddr::V4(v4)),
+        _ => Err("No private IPv4 LAN interface found. Connect to a private network first.".into()),
+    }
+}
+
+fn current_status(state: &AppState) -> StatusResponse {
+    let mut system = System::new();
+    system.refresh_memory();
+    let pool = state.pool.lock().unwrap();
+    StatusResponse {
+        node_id: state.node_id.clone(),
+        node_name: state.node_name.clone(),
+        total_memory_bytes: system.total_memory(),
+        available_memory_bytes: system.available_memory(),
+        allocated_bytes: pool.allocated_bytes,
+        allocation_count: pool.allocations.len(),
+        max_pool_bytes: state.max_pool_bytes,
+        max_allocation_bytes: state.max_pool_bytes,
+        accepting_allocations: state.accepting_allocations.load(Ordering::Relaxed),
+    }
+}
+
+fn start_discovery_responder(state: AppState, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    thread::Builder::new()
+        .name("ramconnect-lan-discovery".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 256];
+            loop {
+                match socket.recv_from(&mut buffer) {
+                    Ok((length, source)) => {
+                        let source_is_private = match source.ip() {
+                            IpAddr::V4(ip) => ip.is_private() || ip.is_loopback(),
+                            IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback(),
+                        };
+                        if !source_is_private || &buffer[..length] != DISCOVERY_REQUEST {
+                            continue;
+                        }
+                        if let Ok(payload) = serde_json::to_vec(&current_status(&state)) {
+                            let _ = socket.send_to(&payload, source);
+                        }
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            || error.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(error) => {
+                        eprintln!("LAN discovery socket error: {error}");
+                        thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+        })?;
+    Ok(())
+}
+
+async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
+    Json(current_status(&state))
+}
+
+async fn set_accepting(
+    State(state): State<AppState>,
+    Json(request): Json<AcceptingRequest>,
+) -> StatusCode {
+    state.accepting_allocations.store(request.accepting, Ordering::Relaxed);
+    StatusCode::NO_CONTENT
+}
+
+async fn allocate(
+    State(state): State<AppState>,
+    Json(request): Json<AllocateRequest>,
+) -> Response {
+    if !state.accepting_allocations.load(Ordering::Relaxed) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "node is disabled for new allocations");
+    }
+    if request.size_bytes == 0 || request.size_bytes > state.max_pool_bytes {
+        return error(StatusCode::BAD_REQUEST, "allocation must be between 1 byte and the configured pool limit");
+    }
+    let mut pool = state.pool.lock().unwrap();
+    let total = match pool.allocated_bytes.checked_add(request.size_bytes) {
+        Some(value) => value,
+        None => return error(StatusCode::INSUFFICIENT_STORAGE, "pool size overflow"),
+    };
+    if total > state.max_pool_bytes {
+        return error(StatusCode::INSUFFICIENT_STORAGE, "pool quota exceeded");
+    }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(request.size_bytes).is_err() {
+        return error(StatusCode::INSUFFICIENT_STORAGE, "allocation failed");
+    }
+    bytes.resize(request.size_bytes, 0);
+    let id = Uuid::new_v4().to_string();
+    pool.allocations.insert(id.clone(), AllocationData { bytes });
+    pool.allocated_bytes = total;
+    (StatusCode::CREATED, Json(AllocationResponse { id, size_bytes: request.size_bytes })).into_response()
+}
+
+async fn write(
+    State(state): State<AppState>,
+    Path((id, offset)): Path<(String, usize)>,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() || body.len() > MAX_TRANSFER_BYTES {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "write must contain 1 byte to 1 MiB");
+    }
+    let mut pool = state.pool.lock().unwrap();
+    let allocation = match pool.allocations.get_mut(&id) {
+        Some(value) => value,
+        None => return error(StatusCode::NOT_FOUND, "allocation not found"),
+    };
+    let end = match offset.checked_add(body.len()) {
+        Some(value) => value,
+        None => return error(StatusCode::RANGE_NOT_SATISFIABLE, "offset overflow"),
+    };
+    if end > allocation.bytes.len() {
+        return error(StatusCode::RANGE_NOT_SATISFIABLE, "write exceeds allocation bounds");
+    }
+    allocation.bytes[offset..end].copy_from_slice(&body);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn read(
+    State(state): State<AppState>,
+    Path((id, offset)): Path<(String, usize)>,
+    Query(query): Query<ReadQuery>,
+) -> Response {
+    if query.length == 0 || query.length > MAX_TRANSFER_BYTES {
+        return error(StatusCode::BAD_REQUEST, "read length must be between 1 byte and 1 MiB");
+    }
+    let pool = state.pool.lock().unwrap();
+    let allocation = match pool.allocations.get(&id) {
+        Some(value) => value,
+        None => return error(StatusCode::NOT_FOUND, "allocation not found"),
+    };
+    let end = match offset.checked_add(query.length) {
+        Some(value) => value,
+        None => return error(StatusCode::RANGE_NOT_SATISFIABLE, "offset overflow"),
+    };
+    if end > allocation.bytes.len() {
+        return error(StatusCode::RANGE_NOT_SATISFIABLE, "read exceeds allocation bounds");
+    }
+    let mut response = allocation.bytes[offset..end].to_vec().into_response();
+    response.headers_mut().insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+    response
+}
+
+async fn free(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let mut pool = state.pool.lock().unwrap();
+    match pool.allocations.remove(&id) {
+        Some(value) => {
+            pool.allocated_bytes = pool.allocated_bytes.saturating_sub(value.bytes.len());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => error(StatusCode::NOT_FOUND, "allocation not found"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let port = std::env::var("RAMCONNECT_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_PORT);
+    let ip = private_lan_ip()?;
+    let mut system = System::new();
+    system.refresh_memory();
+    let default_pool = system.available_memory().saturating_mul(DEFAULT_POOL_PERCENT as u64) / 100;
+    let max_pool_bytes = std::env::var("RAMCONNECT_MAX_POOL_BYTES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| usize::try_from(default_pool).unwrap_or(usize::MAX));
+    if max_pool_bytes == 0 {
+        return Err("RAMCONNECT_MAX_POOL_BYTES must be greater than zero".into());
+    }
+    let node_name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "RAM Connect node".into());
+    let state = AppState {
+        node_id: Uuid::new_v4().to_string(),
+        node_name,
+        accepting_allocations: Arc::new(AtomicBool::new(true)),
+        max_pool_bytes,
+        pool: Arc::new(Mutex::new(Pool { allocated_bytes: 0, allocations: HashMap::new() })),
+    };
+    start_discovery_responder(state.clone(), port)?;
+    let app = Router::new()
+        .route("/v1/status", get(status))
+        .route("/v1/node/accepting", post(set_accepting))
+        .route("/v1/allocations", post(allocate))
+        .route("/v1/allocations/:id", delete(free))
+        .route("/v1/allocations/:id/:offset", put(write).get(read))
+        .layer(DefaultBodyLimit::max(MAX_TRANSFER_BYTES))
+        .with_state(state);
+    let address = SocketAddr::new(ip, port);
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    println!("RAM Connect LAN node listening on http://{address}");
+    println!("TCP API + UDP discovery share port {port}; private IPv4 interface only.");
+    println!("Pool quota: {} MiB (70% of available RAM at startup).", max_pool_bytes / 1024 / 1024);
+    println!("No authentication: every device on this trusted private LAN can use this node.");
+    axum::serve(listener, app).await?;
+    Ok(())
 }
