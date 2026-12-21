@@ -56,8 +56,7 @@ cargo run --release --bin ramconnect-gui
 
 The GUI starts the adjacent `ramd` service automatically when the executable
 is available. Keep `ramd` beside `ramconnect-gui` when copying the binaries.
-The GUI continuously searches the local broadcast network and shows discovered
-nodes, RAM capacity, available memory, pool usage and accepting/disabled state.
+The GUI broadcasts discovery separately on every private IPv4 interface and shows every advertised IP for each discovered PC, RAM capacity, available memory, pool usage and accepting/disabled state. The API listens on every private IPv4 address using the same port number.
 A new node triggers an in-app notification. The API explorer lists the
 available endpoints.
 
@@ -84,7 +83,7 @@ Linux/macOS:
 
 ## Security boundary
 
-The daemon binds its TCP API to a detected private IPv4 interface. UDP
+The daemon binds its TCP API to every detected private IPv4 interface. UDP
 discovery replies only to private/loopback source addresses. The API is
 unauthenticated because the requested design trusts the private LAN: any
 device on that LAN can access the API and manage allocations. **Only use this
@@ -100,18 +99,9 @@ discovery protocol, curl examples, Rust SDK usage and limitations. Any
 language with an HTTP client can use the API; no Python runtime or Python
 source files are required.
 
-## Distributed CPU/GPU compute
+## Distributed RAM
 
-The node now exposes `GET /v1/compute/devices` using wgpu adapter enumeration. This is hardware inventory only; devices are marked `detected_only`. It does not execute GPU kernels or run distributed AI models yet.
-
-
-The cross-vendor distributed-compute architecture and implementation roadmap is
-documented in [docs/DISTRIBUTED_COMPUTE.md](docs/DISTRIBUTED_COMPUTE.md).
-It covers NVIDIA CUDA, AMD ROCm/Vulkan, Intel oneAPI/SYCL/Vulkan, Apple Metal,
-CPU fallback, model parallelism, job scheduling and release gates.
-
-**GPU execution and multi-node AI inference are not implemented yet.** The
-document is a design contract, not a claim of working GPU pooling.
+The GUI can reserve one logical allocation across all enabled, online PCs. The Rust SDK exposes `allocate_distributed`, `write_distributed`, `read_distributed` and `free_distributed`. Every discovered PC advertises all of its private IPv4 addresses; clients can fail over between those addresses. Multiple IPs on one PC are alternate routes to the same RAM pool, not additional capacity.
 
 ## System-wide RAM / paging
 
