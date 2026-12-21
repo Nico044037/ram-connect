@@ -57,8 +57,6 @@ All endpoints are on `http://NODE_PRIVATE_IP:8765`.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/status` | Node identity, total/available RAM, pool usage and accepting state |
-| GET | `/v1/compute/devices` | GPU/compute adapter inventory (detection only) |
-| GET | `/v1/compute/devices` | GPU/compute adapter inventory (detection only) |
 | POST | `/v1/node/accepting` | Enable or disable new allocations |
 | POST | `/v1/allocations` | Allocate a memory block |
 | PUT | `/v1/allocations/{id}/{offset}` | Write up to 1 MiB |
@@ -128,11 +126,9 @@ mesh.free(&block).await?;
   general-purpose heap access.
 
 
-## GPU inventory API
 
-`GET /v1/compute/devices` returns adapters visible through wgpu's platform backends. This is detection only. It does not report a guaranteed VRAM budget and does not execute workloads. Each result includes `execution_status: detected_only` until a real execution backend has passed its hardware tests.
+## Distributed RAM allocations
 
+Use `RamMesh::new(Vec<RamClient>)` with one client per discovered PC, then call `allocate_distributed(total_bytes)`. It reserves segments across all enabled nodes with available capacity. Use `write_distributed`, `read_distributed` and `free_distributed` with the returned `DistributedAllocation` handle. The handle records the node index, remote allocation ID and byte range for every segment. If the full request cannot be reserved, already-created segments are released.
 
-## Native compute jobs
-
-The daemon exposes `POST /v1/compute/vector-add` on the same TCP port. Request JSON: `{"a":[1.0,2.0],"b":[3.0,4.0]}`. The response contains `operation`, `backend`, `elements` and `result`. Each node accepts at most 32,000 elements per request and performs the operation on its native CPU using available parallelism. The Rust SDK provides `RamClient::vector_add` and `RamMesh::vector_add`; the latter splits the input across its configured nodes. This is a bounded compute primitive, not arbitrary code execution and not an AI inference engine. GPU inventory remains detection-only; GPU kernels and model inference are not implemented by this endpoint.
+The GUI's **Distribute across all online PCs** button uses this same allocator. The allocation remains a logical application-managed region; it is not transparent system RAM and applications must retain the handle to access it.
