@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use sysinfo::System;
-use ram_connect_poc::compute::{enumerate_gpus, ComputeDevice};
+use ram_connect_poc::{compute::{enumerate_gpus, ComputeDevice}, compute_jobs::{vector_add as run_vector_add, VectorAddRequest}};
 use uuid::Uuid;
 
 const DEFAULT_POOL_PERCENT: usize = 70;
@@ -139,6 +139,14 @@ fn start_discovery_responder(state: AppState, ip: IpAddr, port: u16) -> Result<(
             }
         })?;
     Ok(())
+}
+
+async fn vector_add(Json(request): Json<VectorAddRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || run_vector_add(request)).await {
+        Ok(Ok(result)) => Json(result).into_response(),
+        Ok(Err(message)) => error(StatusCode::BAD_REQUEST, message),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "compute worker failed"),
+    }
 }
 
 async fn compute_devices() -> Json<Vec<ComputeDevice>> {
@@ -281,6 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/v1/status", get(status))
         .route("/v1/compute/devices", get(compute_devices))
+        .route("/v1/compute/vector-add", post(vector_add))
         .route("/v1/node/accepting", post(set_accepting))
         .route("/v1/allocations", post(allocate))
         .route("/v1/allocations/:id", delete(free))
@@ -293,6 +302,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("TCP API + UDP discovery share port {port}; private IPv4 interface only.");
     println!("Pool quota: {} MiB (70% of available RAM at startup).", max_pool_bytes / 1024 / 1024);
     println!("No authentication: every device on this trusted private LAN can use this node.");
+    println!("Native CPU compute endpoint: POST /v1/compute/vector-add (max 32000 elements).");
     axum::serve(listener, app).await?;
     Ok(())
 }
