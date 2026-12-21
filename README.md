@@ -34,6 +34,18 @@ cargo test --all-targets
 cargo build --release --bins
 ```
 
+Launch the desktop manager with:
+
+```sh
+cargo run --release --bin ramconnect-gui
+```
+
+The GUI lets you add RAM nodes, connect using each node endpoint and bearer token,
+view pool usage, create allocations and release them. Tokens are held in memory
+only for the GUI session.
+
+``````
+
 Binaries are written to `target/release/` (Windows adds `.exe`).
 
 ## Start a contributor node
