@@ -1,90 +1,105 @@
-# RAM Connect remote-memory API (native Rust core)
+# RAM Connect LAN API
 
-RAM Connect exposes a bounded remote-memory block API. It is not transparent
-physical RAM and does not change the operating system's pagefile/swap.
+RAM Connect exposes a language-independent API for application-managed remote
+memory. It does not merge physical RAM or change operating-system swap.
 
-## Run one contributor node
+## Network model
 
-Build the native Rust daemon:
+- TCP port **8765**: HTTP API.
+- UDP port **8765**: LAN discovery request/reply.
+- Discovery request payload: `RAMCONNECT_DISCOVER_V1`.
+- Discovery responses are JSON node status records.
+- The daemon binds its HTTP API to a detected private IPv4 address only.
+- UDP discovery ignores requests from non-private source addresses.
+- No cloud service, account, mesh secret, router port forwarding, or public
+  listener is required.
+
+The private LAN is the trust boundary. The API has no authentication by
+design: every device on that LAN can inspect node status, allocate memory,
+read/write allocations if it knows their IDs, and enable/disable allocation
+acceptance. Use only on a trusted network. Do not forward TCP or UDP port 8765
+to the internet. Public or guest Wi-Fi is not a trusted LAN.
+
+## Start
+
+Build all release binaries:
 
 ```sh
-cargo build --release --bin ramd
+cargo build --release --bins
 ```
 
-Set a long random token (32+ characters) and start the node. By default, the pool quota is 90% of currently available physical RAM measured at startup. The daemon allocates memory only when applications request it. You can override the computed quota with `RAMCONNECT_MAX_POOL_BYTES`. Examples:
+Run `ramconnect-gui`. It starts the adjacent `ramd` executable automatically
+when available and continuously discovers nodes on the local broadcast
+network. To run a node without the GUI:
 
-PowerShell:
-```powershell
-$env:RAMCONNECT_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-.\target\release\ramd.exe
-```
-
-Linux/macOS:
 ```sh
-export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
 ./target/release/ramd
 ```
 
-The daemon binds to 127.0.0.1 only. The default pool quota is 90% of available physical RAM at startup; a single allocation can be as large as the configured pool quota; maximum read/write request is 1 MiB.
-Set the token separately on each node. Do not commit it or share it publicly.
+Windows:
 
-## Desktop GUI\n\nRun `cargo run --release --bin ramconnect-gui` to launch the native Rust desktop manager. Add a node, enter its endpoint and bearer token, connect, view pool status, create allocations, and free allocations created during the GUI session. The GUI does not inject memory into arbitrary applications; programs must explicitly use the SDK or HTTP API. The GUI keeps tokens in memory only.\n\n## Connect a controller PC over the private LAN
-
-Configure SSH access on the contributor PC and verify its SSH host key. On
-the controller PC:
-
-```sh
-ssh -N -L 8765:127.0.0.1:8765 user@CONTRIBUTOR_LAN_IP
+```powershell
+.\target\release\ramd.exe
 ```
 
-Keep the tunnel open. The controller reaches the remote daemon at
-http://127.0.0.1:8765. No router port forwarding is required. Do not change
-the daemon bind address to 0.0.0.0 or expose the HTTP port directly.
+The default port is 8765. Set `RAMCONNECT_PORT` to change it (the same value
+is used for TCP and UDP). The default memory pool is 70% of available physical
+RAM measured at daemon startup. Override it with
+`RAMCONNECT_MAX_POOL_BYTES`. Memory is allocated only when requested.
+Each read/write request is limited to 1 MiB.
 
-For multiple contributors, create one SSH tunnel per node using a different
-local port (for example 8765, 8766, 8767), and create one RamClient per
-tunnel. RamMesh can then place each allocation on the node with the most
-available capacity.
+## HTTP API
 
-## HTTP API (usable from any programming language)
+All endpoints are on `http://NODE_PRIVATE_IP:8765`.
 
-All requests require:
-`Authorization: Bearer YOUR_NODE_TOKEN`
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/status` | Node identity, total/available RAM, pool usage and accepting state |
+| POST | `/v1/node/accepting` | Enable or disable new allocations |
+| POST | `/v1/allocations` | Allocate a memory block |
+| PUT | `/v1/allocations/{id}/{offset}` | Write up to 1 MiB |
+| GET | `/v1/allocations/{id}/{offset}?length=N` | Read up to 1 MiB |
+| DELETE | `/v1/allocations/{id}` | Free a block |
 
-- `GET /v1/status` — capacity and current allocation count.
-- `POST /v1/allocations` — JSON body `{"size_bytes":4096}`; returns an allocation ID.
-- `PUT /v1/allocations/ALLOCATION_ID/OFFSET` — raw binary body, up to 1 MiB.
-- `GET /v1/allocations/ALLOCATION_ID/OFFSET?length=4096` — returns raw bytes.
-- `DELETE /v1/allocations/ALLOCATION_ID` — releases the allocation.
-
-Every allocation is bound to the SHA-256 identity of the bearer token that
-created it. Other tokens cannot read, write, or free it. Bounds and integer
-overflow are checked. Memory is zero-initialized. Disconnecting does not
-automatically free allocations; call DELETE or restart the daemon.
-
-Example using curl:
+Disable new allocations:
 
 ```sh
-curl -H "Authorization: Bearer $RAMCONNECT_TOKEN" http://127.0.0.1:8765/v1/status
-curl -X POST -H "Authorization: Bearer $RAMCONNECT_TOKEN" \
-  -H "Content-Type: application/json" -d '{"size_bytes":4096}' \
-  http://127.0.0.1:8765/v1/allocations
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"accepting":false}' http://NODE_PRIVATE_IP:8765/v1/node/accepting
 ```
 
-The API is intentionally simple HTTP on loopback. The network connection from
-controller to contributor must go through SSH or a trusted VPN. Do not send the
-bearer token over plain LAN HTTP.
+Re-enable:
+
+```sh
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"accepting":true}' http://NODE_PRIVATE_IP:8765/v1/node/accepting
+```
+
+Get status:
+
+```sh
+curl http://NODE_PRIVATE_IP:8765/v1/status
+```
+
+Allocate:
+
+```sh
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"size_bytes":4096}' http://NODE_PRIVATE_IP:8765/v1/allocations
+```
+
+The allocation response contains a random allocation ID. Keep it in your
+application and use it for subsequent reads, writes and release. Allocation
+IDs are capabilities within the trusted LAN; do not share them with untrusted
+devices.
 
 ## Rust SDK
-
-The crate exports `RamClient` and `RamMesh`:
 
 ```rust
 use ram_connect_poc::{RamClient, remote_memory::RamMesh};
 
 # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-let token = std::env::var("RAMCONNECT_TOKEN")?;
-let node = RamClient::new("http://127.0.0.1:8765", token)?;
+let node = RamClient::new("http://192.168.1.20:8765", "")?;
 let mesh = RamMesh::new(vec![node])?;
 let block = mesh.allocate(4096).await?;
 mesh.write(&block, 0, b"hello from Rust").await?;
@@ -95,15 +110,15 @@ mesh.free(&block).await?;
 # }
 ```
 
-Any language with HTTP support can use the wire API; the Rust SDK is the
-native convenience layer. Remote memory has network latency and should be
-used for explicit application-managed data, not latency-sensitive heap access.
+## Important limitations
 
-## What this does not do
-
-- It does not merge multiple PCs' physical RAM into one hardware address space.
-- It does not transparently make remote RAM available to arbitrary programs
-  that were not written to use this API.
-- It does not configure system swap/pagefiles.
-- It does not implement automatic eviction, crash recovery, persistence, or
-  replication. Treat allocations as volatile and lost if the node exits.
+- Programs must explicitly integrate the API; arbitrary existing processes do
+  not automatically gain remote memory.
+- Memory is volatile and lost when its node exits.
+- Disabling a node stops new allocations but does not migrate or free existing
+  allocations.
+- A disconnected node's allocations become unavailable.
+- There is no replication, crash recovery, persistence, eviction, or system
+  paging integration.
+- Remote memory has network latency and is unsuitable for latency-sensitive
+  general-purpose heap access.
