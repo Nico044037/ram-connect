@@ -2,98 +2,95 @@
 
 # RamConnect
 
-**Cross-platform remote-memory API and system-memory integration research.**
+**Cross-platform, application-managed remote memory over a private LAN.**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
 ![Language](https://img.shields.io/badge/implementation-Rust-orange)
 
 </div>
 
-## What this version provides
+## Current architecture
 
 - Native Rust library: `RamClient` and multi-node `RamMesh`.
-- Native Rust contributor daemon: `ramd`.
-- A language-independent HTTP API, so programs in other languages can allocate,
-  write, read and release remote memory blocks.
-- Per-token allocation ownership, bounded allocations, bounded transfers,
-  checked offsets, and pool quotas.
-- Windows, Linux/Arch and macOS can run the same Rust daemon and API.
-- LAN connections use SSH local forwarding; router port forwarding is not
-  required.
+- Native Rust memory service: `ramd`.
+- Native Rust desktop dashboard: `ramconnect-gui`.
+- Language-independent HTTP API for applications that explicitly integrate it.
+- Automatic LAN discovery; no manual IP entry, cloud service, mesh password,
+  router port forwarding, or public-facing listener.
+- One configured port number: TCP 8765 for the API and UDP 8765 for discovery.
+- Live node RAM statistics, new-node notifications, and a per-node control to
+  stop new allocations on a selected node.
 
 **Important:** this is application-managed remote memory, not merged physical
 RAM. Programs must explicitly use the API. Remote memory has network latency.
 
 ## Build
 
-Install the stable Rust toolchain, then:
+Install the stable Rust toolchain:
 
 ```sh
+cargo fmt --all
 cargo check --all-targets
 cargo test --all-targets
 cargo build --release --bins
 ```
 
-Launch the desktop manager with:
+Launch the GUI:
 
 ```sh
 cargo run --release --bin ramconnect-gui
 ```
 
-The GUI lets you add RAM nodes, connect using each node endpoint and bearer token,
-view pool usage, create allocations and release them. Tokens are held in memory
-only for the GUI session.
+The GUI starts the adjacent `ramd` service automatically when the executable
+is available. Build all binaries with `cargo build --release --bins` first.
+The GUI continuously searches the local broadcast network and shows discovered
+nodes, RAM capacity, available memory, pool usage and accepting/disabled state.
+A new node triggers an in-app notification. The API explorer lists the
+available endpoints.
 
-Binaries are written to `target/release/` (Windows adds `.exe`).
+## Node configuration
 
-## Start a contributor node
+The default port is 8765 for both TCP and UDP. Set `RAMCONNECT_PORT` to
+change the port number; the same number is used for both transports.
 
-PowerShell:
+By default, the pool quota is 70% of available physical RAM measured at daemon
+startup. Memory is allocated only when requested. Override the pool with
+`RAMCONNECT_MAX_POOL_BYTES`.
+
+Run a node manually if needed:
+
+Windows PowerShell:
 ```powershell
-$env:RAMCONNECT_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\target\release\ramd.exe
 ```
 
 Linux/macOS:
 ```sh
-export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
 ./target/release/ramd
 ```
 
-The daemon binds to `127.0.0.1:8765` only. By default, its pool quota is
-90% of currently available physical RAM measured at startup. Memory is
-allocated only when requested. A single allocation can use up to the pool
-quota; each read/write transfer is limited to 1 MiB. Override the pool with
-`RAMCONNECT_MAX_POOL_BYTES` if needed. The token must be at least 32 characters.
+## Security boundary
 
-## Connect over the private LAN
-
-Configure SSH access on the contributor PC. From the controller PC:
-
-```sh
-ssh -N -L 8765:127.0.0.1:8765 user@CONTRIBUTOR_LAN_IP
-```
-
-Keep the tunnel open. The controller can now use `http://127.0.0.1:8765`.
-For multiple contributors, create one tunnel per node on a different local
-port, then pass the corresponding clients to `RamMesh`.
-
-Do not bind `ramd` to `0.0.0.0` or expose its HTTP port directly. SSH
-protects the network leg; no router port forwarding is needed for LAN use.
+The daemon binds its TCP API to a detected private IPv4 interface. UDP
+discovery replies only to private/loopback source addresses. The API is
+unauthenticated because the requested design trusts the private LAN: any
+device on that LAN can access the API and manage allocations. **Only use this
+on a trusted private network. Do not use guest/public Wi-Fi and never forward
+port 8765 from your router to the internet.** A private IP alone is not
+cryptographic authentication; other devices on the same LAN are inside this
+trust boundary.
 
 ## Any programming language
 
-See [docs/REMOTE_MEMORY_API.md](docs/REMOTE_MEMORY_API.md) for the HTTP
-protocol, curl examples, Rust SDK usage, quotas and limitations. Any language
-with an HTTP client can use the API; no Python runtime or Python source files
-are required.
+See [docs/REMOTE_MEMORY_API.md](docs/REMOTE_MEMORY_API.md) for the API,
+discovery protocol, curl examples, Rust SDK usage and limitations. Any
+language with an HTTP client can use the API; no Python runtime or Python
+source files are required.
 
 ## System-wide RAM / paging
 
-The project also tracks the OS-specific work needed to make remote memory
-appear as system-managed RAM. **That functionality is not implemented yet.**
-The runtime capability API reports it as unsupported rather than making unsafe
-changes to system paging.
+System paging is not implemented. Remote allocations are available only to
+applications that explicitly use the RAM Connect API.
 
 - Linux/Arch: remote paging needs a dedicated kernel/block-device backend;
   zram is compressed local RAM, not remote RAM.
@@ -101,23 +98,15 @@ changes to system paging.
 - macOS: the OS controls its VM/swap subsystem and does not provide a supported
   general-purpose third-party remote-swap interface.
 
-See [docs/SYSTEM_MEMORY.md](docs/SYSTEM_MEMORY.md).
-
 ## Current limitations
 
 - Allocations are volatile and lost if the daemon exits.
-- Applications must explicitly use the API; this does not transparently expand
-  arbitrary processes' heaps.
-- A disconnected node makes its allocations unavailable.
-- There is no replication, crash recovery, automatic eviction or system paging.
-- This is an experimental foundation, not a production-ready distributed
-  memory system.
-
-## Existing local dashboards
-
-The Organizer and Contributor dashboards remain in safe-local mode and expose
-read-only status. The new remote-memory API runs separately as `ramd`; the
-old unauthenticated TCP/QUIC/UDP transports remain disabled.
+- Disabling a node stops new allocations but does not migrate existing ones.
+- A disconnected node's allocations become unavailable.
+- There is no replication, crash recovery, persistence, automatic eviction or
+  system paging.
+- This is still an evolving implementation; cross-platform CI and real
+  multi-machine integration tests must pass before calling it production-ready.
 
 ## iOS companion
 
