@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, net::SocketAddr, sync::{Arc, Mutex}};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
-const MAX_ALLOCATION_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_POOL_BYTES: usize = 512 * 1024 * 1024;
+const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
+const DEFAULT_POOL_PERCENT: usize = 90;
 const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
 #[derive(Clone)] struct AppState { token_hash: [u8;32], max_pool_bytes: usize, pool: Arc<Mutex<Pool>> }
 struct Pool { allocated_bytes: usize, allocations: HashMap<String, AllocationData> }
@@ -29,11 +29,11 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
  if owner_from_headers(&headers,&state).is_none() { return error(StatusCode::UNAUTHORIZED,"unauthorized"); }
  let pool=state.pool.lock().unwrap();
  Json(StatusResponse { allocated_bytes:pool.allocated_bytes, allocation_count:pool.allocations.len(),
- max_pool_bytes:state.max_pool_bytes,max_allocation_bytes:MAX_ALLOCATION_BYTES }).into_response()
+ max_pool_bytes:state.max_pool_bytes,max_allocation_bytes:state.max_pool_bytes }).into_response()
 }
 async fn allocate(State(state):State<AppState>,headers:HeaderMap,Json(request):Json<AllocateRequest>)->Response {
  let owner=match owner_from_headers(&headers,&state){Some(v)=>v,None=>return error(StatusCode::UNAUTHORIZED,"unauthorized")};
- if request.size_bytes==0 || request.size_bytes>MAX_ALLOCATION_BYTES { return error(StatusCode::BAD_REQUEST,"allocation must be between 1 byte and 64 MiB"); }
+ if request.size_bytes==0 || request.size_bytes>state.max_pool_bytes { return error(StatusCode::BAD_REQUEST,"allocation must be between 1 byte and the configured pool limit"); }
  let mut pool=state.pool.lock().unwrap();
  let total=match pool.allocated_bytes.checked_add(request.size_bytes){Some(v)=>v,None=>return error(StatusCode::INSUFFICIENT_STORAGE,"pool size overflow")};
  if total>state.max_pool_bytes{return error(StatusCode::INSUFFICIENT_STORAGE,"pool quota exceeded");}
@@ -73,7 +73,11 @@ async fn free(State(state):State<AppState>,headers:HeaderMap,Path(id):Path<Strin
 #[tokio::main] async fn main()->Result<(),Box<dyn std::error::Error>> {
  let token=std::env::var("RAMCONNECT_TOKEN").map_err(|_|"Set RAMCONNECT_TOKEN to a random secret of at least 32 characters")?;
  if token.len()<32{return Err("RAMCONNECT_TOKEN must contain at least 32 characters".into());}
- let max_pool_bytes=std::env::var("RAMCONNECT_MAX_POOL_BYTES").ok().and_then(|v|v.parse().ok()).unwrap_or(DEFAULT_POOL_BYTES);
+ let mut system=sysinfo::System::new();
+ system.refresh_memory();
+ let available=system.available_memory();
+ let default_pool=available.saturating_mul(DEFAULT_POOL_PERCENT as u64)/100;
+ let max_pool_bytes=std::env::var("RAMCONNECT_MAX_POOL_BYTES").ok().and_then(|v|v.parse().ok()).unwrap_or_else(||usize::try_from(default_pool).unwrap_or(usize::MAX));
  if max_pool_bytes==0{return Err("RAMCONNECT_MAX_POOL_BYTES must be greater than zero".into());}
  let port:u16=std::env::args().nth(1).and_then(|v|v.parse().ok()).unwrap_or(8765);
  let state=AppState{token_hash:Sha256::digest(token.as_bytes()).into(),max_pool_bytes,
@@ -84,7 +88,7 @@ async fn free(State(state):State<AppState>,headers:HeaderMap,Path(id):Path<Strin
  let address=SocketAddr::from(([127,0,0,1],port));
  let listener=tokio::net::TcpListener::bind(address).await?;
  println!("RAM Connect memory node listening on http://{} (loopback only)",address);
- println!("Pool quota: {} MiB; max allocation: 64 MiB; max transfer: 1 MiB",max_pool_bytes/1024/1024);
+ println!("Pool quota: {} MiB (90% of available RAM at startup unless overridden); max allocation: pool size; max transfer: 1 MiB",max_pool_bytes/1024/1024);
  println!("Connect other PCs through SSH. Do not bind this service publicly.");
  axum::serve(listener,app).await?; Ok(())
 }
