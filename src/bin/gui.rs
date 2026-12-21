@@ -298,7 +298,7 @@ impl RamConnectApp {
             .filter(|node| node.last_seen.elapsed() <= Duration::from_secs(8) && node.status.accepting_allocations)
             .map(|node| node.client.clone())
             .collect::<Vec<_>>();
-        let mesh = match RamMesh::new(clients) {
+        let mesh = match RamMesh::new(clients.clone()) {
             Ok(mesh) => mesh,
             Err(error) => { self.set_notice(error.to_string()); return; }
         };
