@@ -44,8 +44,6 @@ The GUI lets you add RAM nodes, connect using each node endpoint and bearer toke
 view pool usage, create allocations and release them. Tokens are held in memory
 only for the GUI session.
 
-``````
-
 Binaries are written to `target/release/` (Windows adds `.exe`).
 
 ## Start a contributor node
