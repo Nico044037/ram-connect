@@ -169,9 +169,11 @@ impl RamConnectApp {
                         error: None,
                         compute_devices: Vec::new(),
                     });
-                    entry.endpoint = record.endpoint;
                     entry.endpoints = record.endpoints;
-                    entry.client = client;
+                    if !entry.endpoints.contains(&entry.endpoint) {
+                        entry.endpoint = record.endpoint;
+                        entry.client = client;
+                    }
                     entry.status = record.status;
                     entry.last_seen = Instant::now();
                     entry.error = None;
@@ -194,17 +196,38 @@ impl RamConnectApp {
     fn refresh_selected(&mut self) {
         let Some(id) = self.selected.clone() else { return };
         if let Some(node) = self.nodes.get_mut(&id) {
-            match self.runtime.block_on(node.client.status()) {
-                Ok(status) => {
-                    node.status = status;
-                    node.last_seen = Instant::now();
-                    node.error = None;
-                    match self.runtime.block_on(node.client.compute_devices()) {
-                        Ok(devices) => node.compute_devices = devices,
-                        Err(error) => node.error = Some(format!("Compute inventory: {error}")),
+            // Try every address advertised by this node. Keep the first working
+            // route as the active endpoint so all controls use a reachable IP.
+            let mut last_error = None;
+            let mut connected = false;
+            let mut candidates = node.endpoints.clone();
+            if !candidates.contains(&node.endpoint) {
+                candidates.insert(0, node.endpoint.clone());
+            }
+            for endpoint in candidates {
+                let client = match RamClient::new(endpoint.clone(), "") {
+                    Ok(client) => client,
+                    Err(error) => { last_error = Some(error.to_string()); continue; }
+                };
+                match self.runtime.block_on(client.status()) {
+                    Ok(status) => {
+                        node.endpoint = endpoint;
+                        node.client = client.clone();
+                        node.status = status;
+                        node.last_seen = Instant::now();
+                        node.error = None;
+                        match self.runtime.block_on(client.compute_devices()) {
+                            Ok(devices) => node.compute_devices = devices,
+                            Err(error) => node.error = Some(format!("Compute inventory: {error}")),
+                        }
+                        connected = true;
+                        break;
                     }
+                    Err(error) => last_error = Some(error.to_string()),
                 }
-                Err(error) => node.error = Some(error.to_string()),
+            }
+            if !connected {
+                node.error = Some(last_error.unwrap_or_else(|| "No advertised IP address is reachable.".into()));
             }
         }
     }
