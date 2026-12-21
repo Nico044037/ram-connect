@@ -181,10 +181,11 @@ impl RamMesh {
                 let chunk = remaining.min(free).min(max_single);
                 match self.nodes[node_index].allocate(chunk).await {
                     Ok(block) => {
+                        let segment_offset = size_bytes - remaining;
                         segments.push(MeshSegment {
                             node_index,
                             id: block.id,
-                            offset: 0,
+                            offset: segment_offset,
                             size_bytes: block.size_bytes,
                         });
                         remaining -= block.size_bytes;
