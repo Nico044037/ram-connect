@@ -3,7 +3,6 @@ use ram_connect_poc::remote_memory::{DistributedAllocation, PoolStatus, RamClien
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr, UdpSocket},
-    process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -112,19 +111,10 @@ fn start_discovery(sender: Sender<DiscoveryRecord>) {
     }
 }
 
-fn start_local_daemon() -> String {
-    let executable = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(error) => return format!("Could not locate application executable: {error}"),
-    };
-    let name = if cfg!(windows) { "ramd.exe" } else { "ramd" };
-    let daemon = executable.with_file_name(name);
-    if !daemon.exists() {
-        return format!("Local daemon not found beside GUI (expected {}). Build all binaries to enable auto-start.", daemon.display());
-    }
-    match Command::new(daemon).spawn() {
-        Ok(_) => "Local RAM service started.".into(),
-        Err(error) => format!("Could not start local RAM service: {error}"),
+fn start_local_service() -> String {
+    match ram_connect_poc::node_service::start_service() {
+        Ok(()) => "Leader RAM service is running inside this GUI process.".into(),
+        Err(error) => format!("Could not start the in-process RAM service: {error}"),
     }
 }
 
@@ -136,7 +126,7 @@ impl Default for RamConnectApp {
             .expect("Tokio runtime");
         let (sender, receiver) = mpsc::channel();
         start_discovery(sender);
-        let local_daemon_message = start_local_daemon();
+        let local_daemon_message = start_local_service();
         Self {
             runtime,
             nodes: HashMap::new(),
