@@ -11,24 +11,21 @@ Build the native Rust daemon:
 cargo build --release --bin ramd
 ```
 
-Set a long random token (32+ characters) and start the node. Examples:
+Set a long random token (32+ characters) and start the node. By default, the pool quota is 90% of currently available physical RAM measured at startup. The daemon allocates memory only when applications request it. You can override the computed quota with `RAMCONNECT_MAX_POOL_BYTES`. Examples:
 
 PowerShell:
 ```powershell
 $env:RAMCONNECT_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$env:RAMCONNECT_MAX_POOL_BYTES = "536870912"
 .\target\release\ramd.exe
 ```
 
 Linux/macOS:
 ```sh
 export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
-export RAMCONNECT_MAX_POOL_BYTES=536870912
 ./target/release/ramd
 ```
 
-The daemon binds to 127.0.0.1 only. The default pool quota is 512 MiB;
-maximum single allocation is 64 MiB; maximum read/write request is 1 MiB.
+The daemon binds to 127.0.0.1 only. The default pool quota is 90% of available physical RAM at startup; a single allocation can be as large as the configured pool quota; maximum read/write request is 1 MiB.
 Set the token separately on each node. Do not commit it or share it publicly.
 
 ## Connect a controller PC over the private LAN
