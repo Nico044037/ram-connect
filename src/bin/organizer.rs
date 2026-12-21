@@ -187,68 +187,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         is_swap_active: Arc::new(Mutex::new(false)),
     };
 
-    // Spawn RAM Watcher
-    spawn_ram_mount_watcher(state.clone());
-
-    // Kill any ghost macOS NetAuthAgent mount prompts on startup
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("pkill").arg("-9").arg("NetAuthAgent").output();
-        let _ = std::process::Command::new("diskutil").args(["unmount", "force", "/Volumes/127.0.0.1"]).output();
-        let _ = std::process::Command::new("diskutil").args(["unmount", "force", "/Volumes/RAMConnect"]).output();
-    }
-
-    // SECURITY: LAN discovery is disabled in safe-local mode. The former join code
-    // was short and broadcast in plaintext; authenticated pairing is required first.
-
+    // Safe-local mode: no automatic mount/unmount commands, discovery,
+    // remote registration, file transfer, WebDAV, or swap operations are started.
     let app = Router::new()
-        .route("/", axum::routing::any(handle_root))
+        .route("/", get(safe_mode_page))
         .route("/api/status", get(get_status))
-        .route("/api/register-node", post(register_node))
-        .route("/api/unregister-node", post(unregister_node))
-        .route("/api/benchmark", post(run_benchmark))
-        .route("/api/files/list", get(list_files))
-        .route("/api/files/upload", post(upload_file))
-        .route("/api/files/delete", post(delete_file))
-        .route("/api/files/raw/:file_id", get(get_raw_file))
-        .route("/api/toggle-high-ram-simulation", post(toggle_high_ram_simulation))
-        .route("/api/mount-system-drive", post(mount_system_drive))
-        .route("/api/local-mount", post(handle_local_mount_org))
-        .route("/api/toggle-system-swap", post(toggle_system_swap))
-        .route("/dav", axum::routing::any(handle_webdav))
-        .route("/dav/*path", axum::routing::any(handle_webdav))
-        .layer(DefaultBodyLimit::max(500 * 1024 * 1024))
         .with_state(state.clone());
-
-    let state_sig = state.clone();
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        #[cfg(target_os = "macos")]
-        {
-            let mount_path = get_system_mount_path();
-            let mount_str = mount_path.to_string_lossy().to_string();
-            println!("\n[SHUTDOWN] Unmounting RAM Drive from {}...", mount_str);
-            let _ = std::process::Command::new("umount").args(["-f", &mount_str]).output();
-            let _ = std::process::Command::new("diskutil").args(["unmount", "force", &mount_str]).output();
-            let _ = std::process::Command::new("umount").args(["-f", "/Volumes/RAMConnect"]).output();
-            let _ = std::process::Command::new("diskutil").args(["unmount", "force", "/Volumes/RAMConnect"]).output();
-            let _ = std::process::Command::new("diskutil").args(["unmount", "force", "/Volumes/127.0.0.1"]).output();
-        }
-        if *state_sig.is_swap_active.lock().unwrap() {
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            {
-                let _ = std::process::Command::new("swapoff").arg("/var/ramconnect/ram_swap.img").output();
-                let _ = std::fs::remove_file("/var/ramconnect/ram_swap.img");
-            }
-        }
-        std::process::exit(0);
-    });
 
     let addr = SocketAddr::from(([127, 0, 0, 1], web_port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
 
     Ok(())
+}
+
+async fn safe_mode_page() -> Html<&'static str> {
+    Html(r#"<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>RAM Connect — Safe Local Mode</title>
+    <body style="font:16px system-ui;max-width:760px;margin:12vh auto;padding:24px;background:#10131a;color:#eef">
+    <h1>RAM Connect</h1><h2>Safe local mode</h2>
+    <p>This build is a local status dashboard only. It does not accept contributor registrations or expose remote memory.</p>
+    <p>Remote RAM pooling, file offload, WebDAV mounting, and system swap are disabled until secure pairing, authenticated encryption, resource quotas, and cross-platform tests are complete.</p>
+    <p>Status endpoint: <code>/api/status</code></p></body></html>"#)
 }
 
 async fn get_status(State(state): State<OrganizerState>) -> impl IntoResponse {
