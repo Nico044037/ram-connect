@@ -1,7 +1,7 @@
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
@@ -76,11 +76,14 @@ fn error(status: StatusCode, message: &'static str) -> Response {
 }
 
 fn private_lan_ip() -> Result<IpAddr, Box<dyn std::error::Error>> {
-    let ip = local_ip_address::local_ip()?;
-    match ip {
-        IpAddr::V4(v4) if v4.is_private() => Ok(IpAddr::V4(v4)),
-        _ => Err("No private IPv4 LAN interface found. Connect to a private network first.".into()),
+    for (_, ip) in local_ip_address::list_afinet_netifas()? {
+        if let IpAddr::V4(v4) = ip {
+            if v4.is_private() {
+                return Ok(IpAddr::V4(v4));
+            }
+        }
     }
+    Err("No private IPv4 LAN interface found. Connect to a private network first.".into())
 }
 
 fn current_status(state: &AppState) -> StatusResponse {
