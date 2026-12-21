@@ -27,10 +27,22 @@ RAM. Programs must explicitly use the API. Remote memory has network latency.
 
 ## Build
 
-Install the stable Rust toolchain:
+Install the stable Rust toolchain on Windows, then run the one-command builder from the repository root:
+
+```cmd
+build-all.cmd
+```
+
+The script builds all four binaries for native Windows, then builds Linux using
+WSL2 (with Rust installed inside the WSL distribution) or Docker as a fallback.
+Outputs are kept separate to avoid cross-target Cargo cache collisions:
+
+- Windows: `target\\windows\\release\\`
+- Linux: `target\\linux\\release\\`
+
+To build only the current operating system manually:
 
 ```sh
-cargo fmt --all
 cargo check --all-targets
 cargo test --all-targets
 cargo build --release --bins
@@ -43,7 +55,7 @@ cargo run --release --bin ramconnect-gui
 ```
 
 The GUI starts the adjacent `ramd` service automatically when the executable
-is available. Build all binaries with `cargo build --release --bins` first.
+is available. Keep `ramd` beside `ramconnect-gui` when copying the binaries.
 The GUI continuously searches the local broadcast network and shows discovered
 nodes, RAM capacity, available memory, pool usage and accepting/disabled state.
 A new node triggers an in-app notification. The API explorer lists the
