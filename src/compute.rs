@@ -2,9 +2,9 @@
 //! This reports detected adapters only; it does not claim that a model can
 //! execute on a device or expose vendor VRAM values that wgpu cannot query.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComputeDevice {
     pub id: String,
     pub name: String,
