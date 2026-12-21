@@ -357,6 +357,7 @@ impl eframe::App for RamConnectApp {
                     ui.strong("Method"); ui.strong("Path"); ui.strong("Purpose"); ui.end_row();
                     ui.label("GET"); ui.monospace("/v1/status"); ui.label("Node and memory statistics"); ui.end_row();
                     ui.label("GET"); ui.monospace("/v1/compute/devices"); ui.label("GPU/compute adapter inventory (detection only)"); ui.end_row();
+                    ui.label("POST"); ui.monospace("/v1/compute/vector-add"); ui.label("Bounded native CPU compute job (max 32000 values)"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/node/accepting"); ui.label("Enable/disable new allocations"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/allocations"); ui.label("Allocate remote memory"); ui.end_row();
                     ui.label("PUT"); ui.monospace("/v1/allocations/{id}/{offset}"); ui.label("Write up to 1 MiB"); ui.end_row();
