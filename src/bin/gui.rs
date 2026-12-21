@@ -1,5 +1,5 @@
 use eframe::egui;
-use ram_connect_poc::remote_memory::{PoolStatus, RamClient};
+use ram_connect_poc::{compute::ComputeDevice, remote_memory::{PoolStatus, RamClient}};
 use std::{
     collections::HashMap,
     net::UdpSocket,
@@ -18,6 +18,7 @@ struct Node {
     status: PoolStatus,
     last_seen: Instant,
     error: Option<String>,
+    compute_devices: Vec<ComputeDevice>,
 }
 
 struct DiscoveryRecord {
@@ -140,6 +141,7 @@ impl RamConnectApp {
                         status: record.status.clone(),
                         last_seen: Instant::now(),
                         error: None,
+                        compute_devices: Vec::new(),
                     });
                     entry.endpoint = record.endpoint;
                     entry.client = client;
@@ -169,7 +171,11 @@ impl RamConnectApp {
                 Ok(status) => {
                     node.status = status;
                     node.last_seen = Instant::now();
-                    node.error = None;
+                    match self.runtime.block_on(node.client.compute_devices()) {
+                        Ok(devices) => node.compute_devices = devices,
+                        Err(error) => node.error = Some(format!("Compute inventory: {error}")),
+                    }
+                    if node.error.is_none() { node.error = None; }
                 }
                 Err(error) => node.error = Some(error.to_string()),
             }
@@ -294,9 +300,10 @@ impl eframe::App for RamConnectApp {
                     node.last_seen.elapsed().as_secs(),
                     node.error.clone(),
                     node.status.accepting_allocations,
+                    node.compute_devices.clone(),
                 )
             });
-            if let Some((name, endpoint, last_seen, error, accepting)) = selected_snapshot {
+            if let Some((name, endpoint, last_seen, error, accepting, compute_devices)) = selected_snapshot {
                 ui.heading(format!("Selected node: {name}"));
                 ui.label(format!("Endpoint: {endpoint}"));
                 ui.label(format!("Last discovered: {last_seen} seconds ago"));
@@ -321,6 +328,22 @@ impl eframe::App for RamConnectApp {
                 });
                 if toggle { self.toggle_selected(); }
                 if allocate { self.allocate_selected(); }
+                ui.collapsing("Compute devices (inventory only)", |ui| {
+                    if compute_devices.is_empty() {
+                        ui.label("No compute inventory loaded yet. Select Refresh selected.");
+                    } else {
+                        egui::Grid::new("compute_devices_grid").striped(true).show(ui, |ui| {
+                            ui.strong("Device"); ui.strong("Type"); ui.strong("Backend"); ui.strong("Execution"); ui.end_row();
+                            for device in &compute_devices {
+                                ui.label(&device.name);
+                                ui.label(&device.device_type);
+                                ui.label(&device.backend);
+                                ui.label(&device.execution_status);
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
                 ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline. Nodes not heard from for 8 seconds are marked offline.");
             } else {
                 ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
@@ -333,6 +356,7 @@ impl eframe::App for RamConnectApp {
                 egui::Grid::new("api_grid").striped(true).show(ui, |ui| {
                     ui.strong("Method"); ui.strong("Path"); ui.strong("Purpose"); ui.end_row();
                     ui.label("GET"); ui.monospace("/v1/status"); ui.label("Node and memory statistics"); ui.end_row();
+                    ui.label("GET"); ui.monospace("/v1/compute/devices"); ui.label("GPU/compute adapter inventory (detection only)"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/node/accepting"); ui.label("Enable/disable new allocations"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/allocations"); ui.label("Allocate remote memory"); ui.end_row();
                     ui.label("PUT"); ui.monospace("/v1/allocations/{id}/{offset}"); ui.label("Write up to 1 MiB"); ui.end_row();
