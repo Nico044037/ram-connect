@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, net::SocketAddr, sync::{Arc, Mutex}};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
-const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
 const DEFAULT_POOL_PERCENT: usize = 90;
 const MAX_TRANSFER_BYTES: usize = 1024 * 1024;
 #[derive(Clone)] struct AppState { token_hash: [u8;32], max_pool_bytes: usize, pool: Arc<Mutex<Pool>> }
