@@ -89,6 +89,9 @@ source files are required.
 
 ## Distributed CPU/GPU compute
 
+The node now exposes `GET /v1/compute/devices` using wgpu adapter enumeration. This is hardware inventory only; devices are marked `detected_only`. It does not execute GPU kernels or run distributed AI models yet.
+
+
 The cross-vendor distributed-compute architecture and implementation roadmap is
 documented in [docs/DISTRIBUTED_COMPUTE.md](docs/DISTRIBUTED_COMPUTE.md).
 It covers NVIDIA CUDA, AMD ROCm/Vulkan, Intel oneAPI/SYCL/Vulkan, Apple Metal,
