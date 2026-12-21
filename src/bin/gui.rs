@@ -319,7 +319,7 @@ impl RamConnectApp {
     fn free_managed_allocation(&mut self, index: usize) {
         if index >= self.managed_allocations.len() { return; }
         let managed = self.managed_allocations.remove(index);
-        match RamMesh::new(managed.clients)
+        match RamMesh::new(managed.clients.clone())
             .and_then(|mesh| {
                 // Run the async free on the app runtime below.
                 Ok(mesh)
