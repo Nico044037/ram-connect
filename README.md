@@ -6,49 +6,65 @@
 
 </div>
 
-## Two-program architecture
+## Architecture
 
-Build produces exactly two supported applications:
+RAM Connect uses one Windows control PC and any number of headless worker PCs:
 
-- **Leader / GUI — `ramconnect.exe`** (Linux: `ramconnect`). This is the only desktop GUI. The RAM service runs inside the same process; no separate daemon executable is required on the leader PC. The GUI continuously discovers headless workers and displays their memory status.
-- **Headless worker — `ramconnect-node.exe`** (Linux: `ramconnect-node`). Run this on every additional PC. It starts the RAM API and UDP discovery service without a GUI.
+- **Windows control PC:** Run `ramconnect.exe`. This is the only supported desktop GUI. It also runs a RAM worker on the Windows PC itself, discovers the other workers, and manages allocations across the network.
+- **Windows workers:** Run `ramconnect-node.exe`.
+- **Arch Linux workers:** Run the Linux `ramconnect-node` binary. No desktop environment or GUI is required on worker PCs.
 
-Run the GUI on one PC only. Run the headless worker on the other PCs. All nodes must be on the same trusted private LAN. Discovery continues automatically, so nodes started later appear in the GUI.
+The GUI does not need to run on Arch Linux. Workers can be a mixture of Windows and Arch Linux, as long as they are connected to the same trusted private LAN. Start the GUI on the Windows control PC and the headless worker on each additional PC. Newly started workers are discovered automatically.
 
 ## Build
 
-Install stable Rust, then run from the repository root:
+Install stable Rust, then run from the repository root on Windows:
 
 ```cmd
 build-all.cmd
 ```
 
-Windows artifacts: `target\windows\release\`  
-Linux artifacts: `target\linux\release\`
+The script builds:
 
-Linux builds use WSL2 with Rust installed in the WSL distribution, or Docker Desktop with Linux containers enabled.
+- Windows: `target\windows\release\ramconnect.exe` and `ramconnect-node.exe`
+- Linux: `target\linux\release\ramconnect-node` only
+
+Linux builds use WSL2 with Rust installed in the WSL distribution, or Docker Desktop with Linux containers enabled. The Linux GUI binary is intentionally not built; the GUI belongs on the Windows control PC.
 
 ## Run
 
-On the leader PC, run:
+On the Windows control PC:
 
 ```cmd
-ramconnect.exe
+target\windows\release\ramconnect.exe
 ```
 
-On each worker PC, run:
+On each additional Windows PC:
 
 ```cmd
-ramconnect-node.exe
+target\windows\release\ramconnect-node.exe
 ```
 
-Allow RAM Connect on the private-network firewall profile. The same numeric port, **8765**, is used for TCP API traffic and UDP discovery. Set `RAMCONNECT_PORT` to change the shared port. Set `RAMCONNECT_MAX_POOL_BYTES` to override the default 70% of available RAM pool quota.
+On each Arch Linux PC, copy the Linux worker binary and run:
+
+```bash
+chmod +x ./ramconnect-node
+./ramconnect-node
+```
+
+On Arch Linux, build the worker directly from the repository with:
+
+```bash
+cargo build --release --bin ramconnect-node
+```
+
+Allow RAM Connect through the private-network firewall on each worker. TCP API traffic and UDP discovery both use port **8765**. Set `RAMCONNECT_PORT` to change the shared port on every machine. Set `RAMCONNECT_MAX_POOL_BYTES` to override the default pool quota (70% of available RAM at worker startup).
 
 ## What this does — and does not do
 
 This is **application-managed remote memory**, not merged physical RAM or system paging. Programs must explicitly use the HTTP API / Rust SDK. Network RAM has much higher latency than local RAM. Individual allocations are capped at 256 MiB; larger regions are composed of segments.
 
-The GUI currently discovers and queries workers directly over LAN broadcast. The GUI process hosts the leader PC's own RAM service, but there is not yet a server-side leader registry or proxy for every worker API request. Allocation orchestration in the GUI uses the discovered worker endpoints. Do not treat this version as a centralized authenticated cluster controller.
+The Windows GUI discovers workers directly over LAN broadcast and queries their APIs. The GUI process also hosts the Windows control PC's own RAM service. There is no central server: the control PC communicates directly with each worker.
 
 ## Security
 
