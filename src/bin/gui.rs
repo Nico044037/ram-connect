@@ -1,5 +1,5 @@
 use eframe::egui;
-use ram_connect_poc::remote_memory::{PoolStatus, RamClient, RamMesh};
+use ram_connect_poc::remote_memory::{DistributedAllocation, PoolStatus, RamClient, RamMesh};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr, UdpSocket},
@@ -27,9 +27,15 @@ struct DiscoveryRecord {
     status: PoolStatus,
 }
 
+struct ManagedAllocation {
+    allocation: DistributedAllocation,
+    clients: Vec<RamClient>,
+}
+
 struct RamConnectApp {
     runtime: tokio::runtime::Runtime,
     nodes: HashMap<String, Node>,
+    managed_allocations: Vec<ManagedAllocation>,
     selected: Option<String>,
     receiver: Receiver<DiscoveryRecord>,
     notice: String,
@@ -134,6 +140,7 @@ impl Default for RamConnectApp {
         Self {
             runtime,
             nodes: HashMap::new(),
+            managed_allocations: Vec::new(),
             selected: None,
             receiver,
             notice: "Searching for RAM Connect nodes on this local network…".into(),
@@ -297,13 +304,37 @@ impl RamConnectApp {
         };
         match self.runtime.block_on(mesh.allocate_distributed(bytes)) {
             Ok(allocation) => {
+                let segment_count = allocation.segments.len();
+                let node_count = allocation.segments.iter().map(|s| s.node_index).collect::<std::collections::HashSet<_>>().len();
+                self.managed_allocations.push(ManagedAllocation { allocation, clients });
                 self.set_notice(format!(
                     "Distributed {} MiB across {} RAM segments on {} PCs. Keep the allocation handle in your application.",
-                    mib, allocation.segments.len(),
-                    allocation.segments.iter().map(|s| s.node_index).collect::<std::collections::HashSet<_>>().len()
+                    mib, segment_count, node_count
                 ));
             }
             Err(error) => self.set_notice(format!("Distributed allocation failed: {error}")),
+        }
+    }
+
+    fn free_managed_allocation(&mut self, index: usize) {
+        if index >= self.managed_allocations.len() { return; }
+        let managed = self.managed_allocations.remove(index);
+        match RamMesh::new(managed.clients)
+            .and_then(|mesh| {
+                // Run the async free on the app runtime below.
+                Ok(mesh)
+            }) {
+            Ok(mesh) => match self.runtime.block_on(mesh.free_distributed(&managed.allocation)) {
+                Ok(()) => self.set_notice("Distributed RAM allocation released.".into()),
+                Err(error) => {
+                    self.managed_allocations.insert(index, managed);
+                    self.set_notice(format!("Could not fully release allocation: {error}"));
+                }
+            },
+            Err(error) => {
+                self.managed_allocations.insert(index, managed);
+                self.set_notice(error.to_string());
+            }
         }
     }
 
@@ -342,6 +373,7 @@ impl eframe::App for RamConnectApp {
             ordered.sort();
             egui::Grid::new("nodes_grid").striped(true).show(ui, |ui| {
                 ui.strong("Node");
+                ui.strong("IP addresses");
                 ui.strong("State");
                 ui.strong("Total RAM");
                 ui.strong("Available RAM");
@@ -354,6 +386,7 @@ impl eframe::App for RamConnectApp {
                     if ui.selectable_label(selected, &node.status.node_name).clicked() {
                         self.selected = Some(id.clone());
                     }
+                    ui.label(node.endpoints.iter().map(|e| e.trim_start_matches("http://").to_string()).collect::<Vec<_>>().join(", "));
                     let online = node.last_seen.elapsed() <= Duration::from_secs(8);
                     ui.label(if !online { "● Offline" } else if node.status.accepting_allocations { "● Enabled" } else { "○ Disabled" });
                     ui.label(format!("{:.2} GiB", node.status.total_memory_bytes as f64 / 1073741824.0));
@@ -407,6 +440,21 @@ impl eframe::App for RamConnectApp {
                 ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline. Nodes not heard from for 8 seconds are marked offline.");
             } else {
                 ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
+            }
+
+            if !self.managed_allocations.is_empty() {
+                ui.separator();
+                ui.heading("Distributed RAM allocations");
+                let mut release_index = None;
+                for (index, managed) in self.managed_allocations.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} MiB across {} segments",
+                            managed.allocation.size_bytes / (1024 * 1024),
+                            managed.allocation.segments.len()));
+                        if ui.button("Free").clicked() { release_index = Some(index); }
+                    });
+                }
+                if let Some(index) = release_index { self.free_managed_allocation(index); }
             }
 
             if self.api_open {
