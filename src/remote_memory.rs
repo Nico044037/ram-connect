@@ -1,4 +1,5 @@
 use reqwest::{Client, StatusCode};
+use crate::compute::ComputeDevice;
 use serde::{Deserialize, Serialize};
 use std::{error::Error, net::IpAddr};
 
@@ -53,6 +54,11 @@ impl RamClient {
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(method, format!("{}{}", self.base_url, path))
+    }
+
+    pub async fn compute_devices(&self) -> RamResult<Vec<ComputeDevice>> {
+        let response = self.request(reqwest::Method::GET, "/v1/compute/devices").send().await?;
+        Ok(check(response).await?.json().await?)
     }
 
     pub async fn status(&self) -> RamResult<PoolStatus> {
