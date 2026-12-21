@@ -122,3 +122,8 @@ mesh.free(&block).await?;
   paging integration.
 - Remote memory has network latency and is unsuitable for latency-sensitive
   general-purpose heap access.
+
+
+## GPU inventory API
+
+`GET /v1/compute/devices` returns adapters visible through wgpu's platform backends. This is detection only. It does not report a guaranteed VRAM budget and does not execute workloads. Each result includes `execution_status: detected_only` until a real execution backend has passed its hardware tests.
