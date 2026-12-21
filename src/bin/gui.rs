@@ -274,7 +274,8 @@ impl eframe::App for RamConnectApp {
                     if ui.selectable_label(selected, &node.status.node_name).clicked() {
                         self.selected = Some(id.clone());
                     }
-                    ui.label(if node.status.accepting_allocations { "● Enabled" } else { "○ Disabled" });
+                    let online = node.last_seen.elapsed() <= Duration::from_secs(8);
+                    ui.label(if !online { "● Offline" } else if node.status.accepting_allocations { "● Enabled" } else { "○ Disabled" });
                     ui.label(format!("{:.2} GiB", node.status.total_memory_bytes as f64 / 1073741824.0));
                     ui.label(format!("{:.2} GiB", node.status.available_memory_bytes as f64 / 1073741824.0));
                     ui.label(format!("{:.2} GiB", node.status.max_pool_bytes as f64 / 1073741824.0));
@@ -300,21 +301,25 @@ impl eframe::App for RamConnectApp {
                 if let Some(error) = error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
                 }
+                let online = self.selected.as_ref()
+                    .and_then(|id| self.nodes.get(id))
+                    .map(|node| node.last_seen.elapsed() <= Duration::from_secs(8))
+                    .unwrap_or(false);
                 let mut toggle = false;
                 let mut allocate = false;
                 ui.horizontal(|ui| {
-                    if ui.button(if accepting { "Disable node" } else { "Enable node" }).clicked() {
+                    if ui.add_enabled(online, egui::Button::new(if accepting { "Disable node" } else { "Enable node" })).clicked() {
                         toggle = true;
                     }
                     ui.add(egui::TextEdit::singleline(&mut self.allocation_mib).desired_width(80.0));
                     ui.label("MiB");
-                    if ui.button("Allocate on this node").clicked() {
+                    if ui.add_enabled(online && accepting, egui::Button::new("Allocate on this node")).clicked() {
                         allocate = true;
                     }
                 });
                 if toggle { self.toggle_selected(); }
                 if allocate { self.allocate_selected(); }
-                ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline.");
+                ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline. Nodes not heard from for 8 seconds are marked offline.");
             } else {
                 ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
             }
