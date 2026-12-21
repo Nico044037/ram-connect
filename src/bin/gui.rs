@@ -1,5 +1,5 @@
 use eframe::egui;
-use ram_connect_poc::{compute::ComputeDevice, remote_memory::{PoolStatus, RamClient}};
+use ram_connect_poc::remote_memory::{PoolStatus, RamClient, RamMesh};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr, UdpSocket},
@@ -19,7 +19,6 @@ struct Node {
     status: PoolStatus,
     last_seen: Instant,
     error: Option<String>,
-    compute_devices: Vec<ComputeDevice>,
 }
 
 struct DiscoveryRecord {
@@ -167,7 +166,6 @@ impl RamConnectApp {
                         status: record.status.clone(),
                         last_seen: Instant::now(),
                         error: None,
-                        compute_devices: Vec::new(),
                     });
                     entry.endpoints = record.endpoints;
                     if !entry.endpoints.contains(&entry.endpoint) {
@@ -285,6 +283,34 @@ impl RamConnectApp {
             self.refresh_selected();
         }
     }
+    fn allocate_across_mesh(&mut self) {
+        let mib = match self.allocation_mib.trim().parse::<usize>() {
+            Ok(value) if value > 0 => value,
+            _ => { self.set_notice("Enter a valid allocation size in MiB.".into()); return; }
+        };
+        let Some(bytes) = mib.checked_mul(1024 * 1024) else {
+            self.set_notice("Allocation size is too large.".into()); return;
+        };
+        let clients = self.nodes.values()
+            .filter(|node| node.last_seen.elapsed() <= Duration::from_secs(8) && node.status.accepting_allocations)
+            .map(|node| node.client.clone())
+            .collect::<Vec<_>>();
+        let mesh = match RamMesh::new(clients) {
+            Ok(mesh) => mesh,
+            Err(error) => { self.set_notice(error.to_string()); return; }
+        };
+        match self.runtime.block_on(mesh.allocate_distributed(bytes)) {
+            Ok(allocation) => {
+                self.set_notice(format!(
+                    "Distributed {} MiB across {} RAM segments on {} PCs. Keep the allocation handle in your application.",
+                    mib, allocation.segments.len(),
+                    allocation.segments.iter().map(|s| s.node_index).collect::<std::collections::HashSet<_>>().len()
+                ));
+            }
+            Err(error) => self.set_notice(format!("Distributed allocation failed: {error}")),
+        }
+    }
+
 }
 
 impl eframe::App for RamConnectApp {
@@ -351,10 +377,9 @@ impl eframe::App for RamConnectApp {
                     node.last_seen.elapsed().as_secs(),
                     node.error.clone(),
                     node.status.accepting_allocations,
-                    node.compute_devices.clone(),
                 )
             });
-            if let Some((name, endpoint, endpoints, last_seen, error, accepting, compute_devices)) = selected_snapshot {
+            if let Some((name, endpoint, endpoints, last_seen, error, accepting)) = selected_snapshot {
                 ui.heading(format!("Selected node: {name}"));
                 ui.label(format!("Active endpoint: {endpoint}"));
                 ui.label(format!("All advertised IPs: {}", endpoints.iter().map(|e| e.trim_start_matches("http://")).collect::<Vec<_>>().join("  |  ")));
@@ -377,25 +402,12 @@ impl eframe::App for RamConnectApp {
                     if ui.add_enabled(online && accepting, egui::Button::new("Allocate on this node")).clicked() {
                         allocate = true;
                     }
+                    if ui.button("Distribute across all online PCs").clicked() {
+                        self.allocate_across_mesh();
+                    }
                 });
                 if toggle { self.toggle_selected(); }
                 if allocate { self.allocate_selected(); }
-                ui.collapsing("Compute devices (inventory only)", |ui| {
-                    if compute_devices.is_empty() {
-                        ui.label("No compute inventory loaded yet. Select Refresh selected.");
-                    } else {
-                        egui::Grid::new("compute_devices_grid").striped(true).show(ui, |ui| {
-                            ui.strong("Device"); ui.strong("Type"); ui.strong("Backend"); ui.strong("Execution"); ui.end_row();
-                            for device in &compute_devices {
-                                ui.label(&device.name);
-                                ui.label(&device.device_type);
-                                ui.label(&device.backend);
-                                ui.label(&device.execution_status);
-                                ui.end_row();
-                            }
-                        });
-                    }
-                });
                 ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline. Nodes not heard from for 8 seconds are marked offline.");
             } else {
                 ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
@@ -408,8 +420,6 @@ impl eframe::App for RamConnectApp {
                 egui::Grid::new("api_grid").striped(true).show(ui, |ui| {
                     ui.strong("Method"); ui.strong("Path"); ui.strong("Purpose"); ui.end_row();
                     ui.label("GET"); ui.monospace("/v1/status"); ui.label("Node and memory statistics"); ui.end_row();
-                    ui.label("GET"); ui.monospace("/v1/compute/devices"); ui.label("GPU/compute adapter inventory (detection only)"); ui.end_row();
-                    ui.label("POST"); ui.monospace("/v1/compute/vector-add"); ui.label("Bounded native CPU compute job (max 32000 values)"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/node/accepting"); ui.label("Enable/disable new allocations"); ui.end_row();
                     ui.label("POST"); ui.monospace("/v1/allocations"); ui.label("Allocate remote memory"); ui.end_row();
                     ui.label("PUT"); ui.monospace("/v1/allocations/{id}/{offset}"); ui.label("Write up to 1 MiB"); ui.end_row();
