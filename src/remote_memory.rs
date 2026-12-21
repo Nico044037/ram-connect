@@ -251,7 +251,10 @@ impl RamMesh {
         let mut first_error: Option<String> = None;
         for segment in &allocation.segments {
             if let Err(error) = self.nodes[segment.node_index].free(&segment.id).await {
-                if first_error.is_none() { first_error = Some(error.to_string()); }
+                // A previous partial cleanup may already have released this segment.
+                if !error.to_string().contains("HTTP 404") && first_error.is_none() {
+                    first_error = Some(error.to_string());
+                }
             }
         }
         if let Some(error) = first_error { return Err(error.into()); }
