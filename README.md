@@ -8,47 +8,50 @@
 
 ## Architecture
 
-RAM Connect can use a Windows control GUI with headless workers on Linux or Windows. **This build configuration compiles Linux only.**
+RAM Connect can use a Windows control GUI with headless workers on Linux or Windows. The current release build produces **only the Linux headless worker**.
 
 - **Arch Linux workers:** Run the Linux `ramconnect-node` binary.
 - **Windows GUI and Windows workers:** Their source remains in the repository, but they are not compiled or published by the current build workflow.
 
-The Linux worker is headless and does not require a desktop environment. Multiple workers can run on the same trusted private LAN.
+## Cross-compile Linux from Windows
 
-## Build Linux only
+This builds the Linux executable directly on Windows. It does not use WSL or Docker.
 
-### From Windows
-
-Install WSL2 with a Linux distribution and install Rust/Cargo inside that distribution, then run from the repository root:
+1. Install stable Rust from https://rustup.rs.
+2. Install Zig for Windows and add `zig.exe` to your PATH.
+3. Open a new CMD window in the repository root.
+4. Run:
 
 ```cmd
 build-all.cmd
 ```
 
-The script uses WSL2 (or Docker Desktop with Linux containers as a fallback) and builds only:
+The script installs `cargo-zigbuild` if needed, adds the Rust Linux target, and cross-compiles only the headless Linux worker.
+
+Output:
 
 ```
-target/release/ramconnect-node
+target\x86_64-unknown-linux-gnu\release\ramconnect-node
 ```
 
-### Directly on Arch Linux
+Copy that binary to the Arch Linux machine and run:
 
-Install Rust, then run:
+```bash
+chmod +x ./ramconnect-node
+./ramconnect-node
+```
+
+The output targets x86_64 Linux using the GNU ABI. The build host is Windows; the resulting executable is for Linux, not Windows.
+
+## Build directly on Arch Linux
+
+Alternatively, install Rust on Arch and run:
 
 ```bash
 cargo build --release --bin ramconnect-node
 ```
 
-The binary is created at `target/release/ramconnect-node`.
-
-## Run
-
-On each Arch Linux worker:
-
-```bash
-chmod +x ./target/release/ramconnect-node
-./target/release/ramconnect-node
-```
+## Network
 
 Allow RAM Connect through the private-network firewall on each worker. TCP API traffic and UDP discovery both use port **8765**. Set `RAMCONNECT_PORT` to change the shared port on every machine. Set `RAMCONNECT_MAX_POOL_BYTES` to override the default pool quota (70% of available RAM at worker startup).
 
