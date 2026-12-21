@@ -1,5 +1,5 @@
 use reqwest::{Client, StatusCode};
-use crate::compute::ComputeDevice;
+use crate::{compute::ComputeDevice, compute_jobs::VectorAddResponse};
 use serde::{Deserialize, Serialize};
 use std::{error::Error, net::IpAddr};
 
@@ -54,6 +54,14 @@ impl RamClient {
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(method, format!("{}{}", self.base_url, path))
+    }
+
+    pub async fn vector_add(&self, a: &[f32], b: &[f32]) -> RamResult<VectorAddResponse> {
+        #[derive(Serialize)]
+        struct Request<'a> { a: &'a [f32], b: &'a [f32] }
+        let response = self.request(reqwest::Method::POST, "/v1/compute/vector-add")
+            .json(&Request { a, b }).send().await?;
+        Ok(check(response).await?.json().await?)
     }
 
     pub async fn compute_devices(&self) -> RamResult<Vec<ComputeDevice>> {
@@ -145,6 +153,21 @@ impl RamMesh {
             return Err("RamMesh requires at least one node.".into());
         }
         Ok(Self { nodes })
+    }
+
+    /// Splits independent vector-add work across the configured nodes.
+    pub async fn vector_add(&self, a: &[f32], b: &[f32]) -> RamResult<Vec<f32>> {
+        if a.len() != b.len() || a.is_empty() { return Err("vector inputs must be non-empty and equal length".into()); }
+        let chunk_size = (a.len() + self.nodes.len() - 1) / self.nodes.len();
+        let mut output = Vec::with_capacity(a.len());
+        for (index, node) in self.nodes.iter().enumerate() {
+            let start = index * chunk_size;
+            if start >= a.len() { break; }
+            let end = (start + chunk_size).min(a.len());
+            let response = node.vector_add(&a[start..end], &b[start..end]).await?;
+            output.extend(response.result);
+        }
+        Ok(output)
     }
 
     pub async fn allocate(&self, size_bytes: usize) -> RamResult<MeshAllocation> {
