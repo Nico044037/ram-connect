@@ -50,7 +50,7 @@ oneAPI are not available on every operating system or every device. Vulkan is
 a portability path, not a guarantee of equivalent performance or operator
 coverage.
 
-## Distributed inference
+## Current implementation status\n\nThe current code includes a `wgpu`-based GPU adapter inventory and exposes it at `GET /v1/compute/devices`. It reports adapter identity, backend, driver strings and maximum buffer size. Portable dedicated-VRAM reporting is intentionally left unknown. Every adapter is marked `detected_only`; there is no GPU execution, model loader, inference runtime, tensor/pipeline parallelism or scheduler in this release.\n\n## Distributed inference
 
 A coordinator must use an inference engine that explicitly supports the
 selected model architecture and distributed execution mode.
