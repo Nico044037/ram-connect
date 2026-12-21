@@ -70,6 +70,18 @@ The Contributor dashboard port is configurable as its second argument. Both serv
 
 Build each target natively or use the platform's supported Rust target toolchain. The CI workflow checks and builds on Windows, Ubuntu and macOS.
 
+## Experimental PC control agent
+
+The `pc-agent/` folder contains a separate visible desktop-control prototype
+for Windows, Linux, and macOS. It supports bounded mouse/keyboard actions,
+screenshots, and a small app allowlist. It binds to loopback only; connect from
+another private-network PC through an SSH local port forward. Do not expose its
+port directly or use router port forwarding for this agent.
+
+See [PC_CONTROL.md](PC_CONTROL.md) and [pc-agent/README.md](pc-agent/README.md)
+for setup, OS permissions, limitations, and the CLI. This prototype is not yet
+integrated into the Organizer UI or an AI planner.
+
 ## iOS companion
 
 The separate [ramconnect-ios](https://github.com/Nico044037/ramconnect-ios) repository contains a SwiftUI status-client scaffold. iOS does not permit third-party apps to expose physical iPhone RAM as general-purpose system RAM or OS swap for another device. The companion is not a RAM donor.
