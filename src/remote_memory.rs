@@ -1,63 +1,120 @@
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
-use std::error::Error;
+use std::{error::Error, net::IpAddr};
+
 pub type RamResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-/// HTTP SDK for RAM Connect's authenticated remote-memory API.
-/// Use loopback HTTP through an SSH tunnel or HTTPS through a trusted private VPN.
+/// HTTP SDK for RAM Connect's private-LAN API. The LAN is the trust boundary.
 #[derive(Clone)]
-pub struct RamClient { base_url: String, token: String, http: Client }
+pub struct RamClient {
+    base_url: String,
+    http: Client,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Allocation { pub id: String, pub size_bytes: usize }
+pub struct Allocation {
+    pub id: String,
+    pub size_bytes: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoolStatus {
-    pub allocated_bytes: usize, pub allocation_count: usize,
-    pub max_pool_bytes: usize, pub max_allocation_bytes: usize,
+    pub node_id: String,
+    pub node_name: String,
+    pub total_memory_bytes: u64,
+    pub available_memory_bytes: u64,
+    pub allocated_bytes: usize,
+    pub allocation_count: usize,
+    pub max_pool_bytes: usize,
+    pub max_allocation_bytes: usize,
+    pub accepting_allocations: bool,
 }
+
 impl RamClient {
-    pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> RamResult<Self> {
+    pub fn new(base_url: impl Into<String>, _unused_token: impl Into<String>) -> RamResult<Self> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
-        let token = token.into();
-        if !base_url.starts_with("http://127.0.0.1:")
-            && !base_url.starts_with("http://localhost:")
-            && !base_url.starts_with("https://") {
-            return Err("Use loopback HTTP through SSH, or HTTPS through a trusted private VPN.".into());
+        let authority = base_url
+            .strip_prefix("http://")
+            .ok_or("RAM Connect nodes must use HTTP on the private LAN")?
+            .split('/')
+            .next()
+            .ok_or("Invalid node endpoint")?;
+        let host = authority.rsplit_once(':').map(|(host, _)| host).unwrap_or(authority);
+        let ip: IpAddr = host.parse().map_err(|_| "Node endpoint must use a private IP address")?;
+        let allowed = match ip {
+            IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+            IpAddr::V6(v6) => v6.is_unique_local() || v6.is_loopback(),
+        };
+        if !allowed {
+            return Err("Only private LAN and loopback addresses are allowed.".into());
         }
-        if token.len() < 32 { return Err("Token must contain at least 32 characters.".into()); }
-        Ok(Self { base_url, token, http: Client::new() })
+        Ok(Self { base_url, http: Client::builder().timeout(std::time::Duration::from_secs(5)).build()? })
     }
+
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        self.http.request(method, format!("{}{}", self.base_url, path)).bearer_auth(&self.token)
+        self.http.request(method, format!("{}{}", self.base_url, path))
     }
+
     pub async fn status(&self) -> RamResult<PoolStatus> {
         let response = self.request(reqwest::Method::GET, "/v1/status").send().await?;
         Ok(check(response).await?.json().await?)
     }
+
+    pub async fn set_accepting(&self, accepting: bool) -> RamResult<()> {
+        #[derive(Serialize)]
+        struct Request {
+            accepting: bool,
+        }
+        let response = self.request(reqwest::Method::POST, "/v1/node/accepting")
+            .json(&Request { accepting })
+            .send()
+            .await?;
+        check(response).await?;
+        Ok(())
+    }
+
     pub async fn allocate(&self, size_bytes: usize) -> RamResult<Allocation> {
-        #[derive(Serialize)] struct Request { size_bytes: usize }
+        #[derive(Serialize)]
+        struct Request {
+            size_bytes: usize,
+        }
         let response = self.request(reqwest::Method::POST, "/v1/allocations")
-            .json(&Request { size_bytes }).send().await?;
+            .json(&Request { size_bytes })
+            .send()
+            .await?;
         Ok(check(response).await?.json().await?)
     }
+
     pub async fn write(&self, id: &str, offset: usize, data: &[u8]) -> RamResult<()> {
         let path = format!("/v1/allocations/{}/{}", id, offset);
         let response = self.request(reqwest::Method::PUT, &path)
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .body(data.to_vec()).send().await?;
-        check(response).await?; Ok(())
+            .body(data.to_vec())
+            .send()
+            .await?;
+        check(response).await?;
+        Ok(())
     }
+
     pub async fn read(&self, id: &str, offset: usize, length: usize) -> RamResult<Vec<u8>> {
         let path = format!("/v1/allocations/{}/{}?length={}", id, offset, length);
         let response = self.request(reqwest::Method::GET, &path).send().await?;
         Ok(check(response).await?.bytes().await?.to_vec())
     }
+
     pub async fn free(&self, id: &str) -> RamResult<()> {
-        let response = self.request(reqwest::Method::DELETE, &format!("/v1/allocations/{}", id)).send().await?;
-        check(response).await?; Ok(())
+        let response = self.request(reqwest::Method::DELETE, &format!("/v1/allocations/{}", id))
+            .send()
+            .await?;
+        check(response).await?;
+        Ok(())
     }
 }
+
 async fn check(response: reqwest::Response) -> RamResult<reqwest::Response> {
-    if response.status().is_success() { return Ok(response); }
+    if response.status().is_success() {
+        return Ok(response);
+    }
     let status: StatusCode = response.status();
     let message = response.text().await.unwrap_or_default();
     Err(format!("RAM Connect returned HTTP {}: {}", status, message).into())
@@ -65,7 +122,9 @@ async fn check(response: reqwest::Response) -> RamResult<reqwest::Response> {
 
 /// A logical pool spanning several RAM Connect nodes.
 /// Each allocation lives on exactly one node; calls route through its index.
-pub struct RamMesh { nodes: Vec<RamClient> }
+pub struct RamMesh {
+    nodes: Vec<RamClient>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshAllocation {
@@ -76,7 +135,9 @@ pub struct MeshAllocation {
 
 impl RamMesh {
     pub fn new(nodes: Vec<RamClient>) -> RamResult<Self> {
-        if nodes.is_empty() { return Err("RamMesh requires at least one node.".into()); }
+        if nodes.is_empty() {
+            return Err("RamMesh requires at least one node.".into());
+        }
         Ok(Self { nodes })
     }
 
@@ -85,15 +146,19 @@ impl RamMesh {
         for (index, node) in self.nodes.iter().enumerate() {
             if let Ok(status) = node.status().await {
                 let free = status.max_pool_bytes.saturating_sub(status.allocated_bytes);
-                if free >= size_bytes { candidates.push((index, status.allocated_bytes)); }
+                if status.accepting_allocations && free >= size_bytes {
+                    candidates.push((index, status.allocated_bytes));
+                }
             }
         }
         candidates.sort_by_key(|candidate| candidate.1);
-        let mut last_error = String::from("No connected RAM node has enough free capacity.");
+        let mut last_error = String::from("No enabled RAM node has enough free capacity.");
         for (node_index, _) in candidates {
             match self.nodes[node_index].allocate(size_bytes).await {
                 Ok(allocation) => return Ok(MeshAllocation {
-                    node_index, id: allocation.id, size_bytes: allocation.size_bytes,
+                    node_index,
+                    id: allocation.id,
+                    size_bytes: allocation.size_bytes,
                 }),
                 Err(error) => last_error = error.to_string(),
             }
