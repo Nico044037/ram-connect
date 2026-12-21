@@ -50,7 +50,7 @@ oneAPI are not available on every operating system or every device. Vulkan is
 a portability path, not a guarantee of equivalent performance or operator
 coverage.
 
-## Current implementation status\n\nThe current code includes a `wgpu`-based GPU adapter inventory and exposes it at `GET /v1/compute/devices`. It reports adapter identity, backend, driver strings and maximum buffer size. Portable dedicated-VRAM reporting is intentionally left unknown. Every adapter is marked `detected_only`; there is no GPU execution, model loader, inference runtime, tensor/pipeline parallelism or scheduler in this release.\n\n## Distributed inference
+## Current implementation status\n\nThe current code includes a `wgpu`-based GPU adapter inventory at `GET /v1/compute/devices` and a bounded native CPU vector-add worker at `POST /v1/compute/vector-add`. The CPU worker parallelizes across available CPU cores; `RamMesh::vector_add` splits a vector operation across configured nodes. This is the first executable distributed-compute primitive, not a general job scheduler. GPU adapters remain `detected_only`; there is no GPU kernel execution, model loader, inference runtime, tensor/pipeline parallelism or fault-tolerant scheduler in this release.\n\n## Distributed inference
 
 A coordinator must use an inference engine that explicitly supports the
 selected model architecture and distributed execution mode.
@@ -97,7 +97,7 @@ Required controls:
 The existing RAM API remains separate. Planned compute endpoints on the same
 TCP port:
 
-- GET /v1/compute/devices — node CPU/GPU capabilities and status.
+- GET /v1/compute/devices — GPU adapter inventory (detection only).\n- POST /v1/compute/vector-add — bounded native CPU vector-add job.
 - POST /v1/compute/jobs — submit a supported compute/inference job.
 - GET /v1/compute/jobs/{id} — inspect job state and progress.
 - POST /v1/compute/jobs/{id}/cancel — cancel a job.
@@ -106,7 +106,7 @@ TCP port:
 - POST /v1/compute/nodes/{node_id}/resources — enable/disable CPU or GPU
   scheduling on a node.
 
-The exact request schemas must be versioned and validated before implementation.
+The vector-add endpoint validates equal, non-empty inputs and caps each request at 32,000 elements. The other planned endpoints still require versioned schemas and validation before implementation.
 The API must not accept arbitrary code, scripts, shell commands or remote
 desktop-control instructions.
 
