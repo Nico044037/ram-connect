@@ -214,10 +214,6 @@ impl RamConnectApp {
                         node.status = status;
                         node.last_seen = Instant::now();
                         node.error = None;
-                        match self.runtime.block_on(client.compute_devices()) {
-                            Ok(devices) => node.compute_devices = devices,
-                            Err(error) => node.error = Some(format!("Compute inventory: {error}")),
-                        }
                         connected = true;
                         break;
                     }
