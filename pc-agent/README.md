@@ -70,3 +70,24 @@ Linux app availability varies. No privilege elevation or OS permission bypass is
 
 ## Limitations
 Not yet integrated into the Organizer UI or an AI planner. Integration must add device enrollment, per-session approvals for consequential actions, an audit log, and an obvious stop button. SSH must be configured on each target. No router port forwarding is needed on a private LAN. No unattended startup, hidden mode, keylogging, credential capture, or arbitrary shell execution is provided.
+
+
+## Use the CLI from the controller PC
+
+After opening the SSH tunnel, install the same requirements only on the target
+PC (the controller CLI itself uses Python's standard library). Set the token
+on the controller and run:
+
+```sh
+python client.py status
+python client.py screenshot --output screen.jpg
+python client.py move 400 300
+python client.py click 400 300
+python client.py type "Hello from the controller"
+python client.py hotkey ctrl s
+python client.py open-app notepad
+python client.py stop
+```
+
+Set `RAMCONNECT_AGENT_URL` only if you intentionally use a different local
+tunnel port. Keep the token secret.
