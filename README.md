@@ -2,36 +2,31 @@
 
 # RamConnect
 
-**Cross-platform network-memory experiment — currently in safe-local mode.**
+**Cross-platform remote-memory API and system-memory integration research.**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
-![License](https://img.shields.io/badge/license-AGPLv3-orange)
+![Language](https://img.shields.io/badge/implementation-Rust-orange)
 
 </div>
 
-## Security status
+## What this version provides
 
-<aside>
-</aside>
+- Native Rust library: `RamClient` and multi-node `RamMesh`.
+- Native Rust contributor daemon: `ramd`.
+- A language-independent HTTP API, so programs in other languages can allocate,
+  write, read and release remote memory blocks.
+- Per-token allocation ownership, bounded allocations, bounded transfers,
+  checked offsets, and pool quotas.
+- Windows, Linux/Arch and macOS can run the same Rust daemon and API.
+- LAN connections use SSH local forwarding; router port forwarding is not
+  required.
 
-**This fork is not currently a multi-device RAM pool.** The previous raw TCP, QUIC and UDP memory transports were not adequately authenticated, the QUIC client accepted arbitrary server certificates, and the join code was broadcast in plaintext. Those network memory listeners and LAN discovery are disabled in this fork.
+**Important:** this is application-managed remote memory, not merged physical
+RAM. Programs must explicitly use the API. Remote memory has network latency.
 
-Both dashboards bind to `127.0.0.1` only. They expose read-only status endpoints; pairing, file transfer, WebDAV, mounting, memory mutation, and system swap routes are not registered. No remote memory is allocated by the Contributor in safe-local mode.
+## Build
 
-Read [SECURITY.md](SECURITY.md) before making any network changes. Do not expose the old ports or re-enable the old transports.
-
-## What currently works
-
-- Rust Organizer and Contributor binaries can be built on Windows, Linux and macOS.
-- Local-only Organizer and Contributor dashboards.
-- Read-only local status dashboards; state-changing API routes are disabled.
-- CI checks and release builds on Windows, Linux and macOS.
-
-The current implementation does **not** provide cross-device RAM, remote paging, or network swap. A file stored in a local RAM map or on local disk is not equivalent to system-wide remote RAM.
-
-## Build from source
-
-Install the stable Rust toolchain, then run:
+Install the stable Rust toolchain, then:
 
 ```sh
 cargo check --all-targets
@@ -41,62 +36,87 @@ cargo build --release --bins
 
 Binaries are written to `target/release/` (Windows adds `.exe`).
 
-## Run in safe-local mode
+## Start a contributor node
 
-Start the Organizer:
-
-```sh
-./target/release/organizer
+PowerShell:
+```powershell
+$env:RAMCONNECT_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$env:RAMCONNECT_MAX_POOL_BYTES = "536870912"
+.\target\release\ramd.exe
 ```
 
-Start the Contributor in another terminal:
-
+Linux/macOS:
 ```sh
-./target/release/contributor
+export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
+export RAMCONNECT_MAX_POOL_BYTES=536870912
+./target/release/ramd
 ```
 
-Open the dashboard on the same machine:
+The daemon binds to `127.0.0.1:8765` only. Defaults: 512 MiB pool,
+64 MiB per allocation, 1 MiB per transfer. The token must be at least
+32 characters. Keep it secret.
 
-- Organizer: `http://127.0.0.1:8080`
-- Contributor: `http://127.0.0.1:9190`
+## Connect over the private LAN
 
-The Contributor dashboard port is configurable as its second argument. Both services intentionally listen on loopback; they are not reachable from other devices on your LAN.
+Configure SSH access on the contributor PC. From the controller PC:
 
-## Supported operating systems
+```sh
+ssh -N -L 8765:127.0.0.1:8765 user@CONTRIBUTOR_LAN_IP
+```
 
-- Windows 10/11 (x86-64)
-- Linux (x86-64 and other Rust-supported targets)
-- macOS (Intel and Apple Silicon)
+Keep the tunnel open. The controller can now use `http://127.0.0.1:8765`.
+For multiple contributors, create one tunnel per node on a different local
+port, then pass the corresponding clients to `RamMesh`.
 
-Build each target natively or use the platform's supported Rust target toolchain. The CI workflow checks and builds on Windows, Ubuntu and macOS.
+Do not bind `ramd` to `0.0.0.0` or expose its HTTP port directly. SSH
+protects the network leg; no router port forwarding is needed for LAN use.
 
-## Experimental PC control agent
+## Any programming language
 
-The `pc-agent/` folder contains a separate visible desktop-control prototype
-for Windows, Linux, and macOS. It supports bounded mouse/keyboard actions,
-screenshots, and a small app allowlist. It binds to loopback only; connect from
-another private-network PC through an SSH local port forward. Do not expose its
-port directly or use router port forwarding for this agent.
+See [docs/REMOTE_MEMORY_API.md](docs/REMOTE_MEMORY_API.md) for the HTTP
+protocol, curl examples, Rust SDK usage, quotas and limitations. Any language
+with an HTTP client can use the API; no Python runtime or Python source files
+are required.
 
-See [PC_CONTROL.md](PC_CONTROL.md) and [pc-agent/README.md](pc-agent/README.md)
-for setup, OS permissions, limitations, and the CLI. This prototype is not yet
-integrated into the Organizer UI or an AI planner.
+## System-wide RAM / paging
+
+The project also tracks the OS-specific work needed to make remote memory
+appear as system-managed RAM. **That functionality is not implemented yet.**
+The runtime capability API reports it as unsupported rather than making unsafe
+changes to system paging.
+
+- Linux/Arch: remote paging needs a dedicated kernel/block-device backend;
+  zram is compressed local RAM, not remote RAM.
+- Windows: a supported signed driver or memory-manager integration is needed.
+- macOS: the OS controls its VM/swap subsystem and does not provide a supported
+  general-purpose third-party remote-swap interface.
+
+See [docs/SYSTEM_MEMORY.md](docs/SYSTEM_MEMORY.md).
+
+## Current limitations
+
+- Allocations are volatile and lost if the daemon exits.
+- Applications must explicitly use the API; this does not transparently expand
+  arbitrary processes' heaps.
+- A disconnected node makes its allocations unavailable.
+- There is no replication, crash recovery, automatic eviction or system paging.
+- This is an experimental foundation, not a production-ready distributed
+  memory system.
+
+## Existing local dashboards
+
+The Organizer and Contributor dashboards remain in safe-local mode and expose
+read-only status. The new remote-memory API runs separately as `ramd`; the
+old unauthenticated TCP/QUIC/UDP transports remain disabled.
 
 ## iOS companion
 
-The separate [ramconnect-ios](https://github.com/Nico044037/ramconnect-ios) repository contains a SwiftUI status-client scaffold. iOS does not permit third-party apps to expose physical iPhone RAM as general-purpose system RAM or OS swap for another device. The companion is not a RAM donor.
-
-## Roadmap before LAN mode can return
-
-- [ ] Cryptographically secure, expiring, single-use device pairing.
-- [ ] Mutual peer authentication and pinned TLS identity.
-- [ ] Authenticated, encrypted, versioned memory protocol.
-- [ ] Per-peer memory isolation and strict allocation/read/write quotas.
-- [ ] Checked arithmetic, frame-size limits, timeouts and replay protection.
-- [ ] Authenticated dashboard APIs, restrictive CORS and CSRF protections.
-- [ ] Integration and adversarial tests for unauthorized access and resource exhaustion.
-- [ ] Re-enable LAN discovery only after the above controls are implemented and tested.
+The separate [ramconnect-ios](https://github.com/Nico044037/ramconnect-ios)
+repository contains a SwiftUI status-client scaffold. iOS does not permit
+third-party apps to expose physical iPhone RAM as general-purpose system RAM
+or OS swap for another device.
 
 ## License
 
-This project remains licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
+This project remains licensed under the GNU Affero General Public License v3.0.
+See [LICENSE](LICENSE).
