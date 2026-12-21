@@ -129,7 +129,9 @@ impl RamConnectApp {
     fn process_discovery(&mut self) {
         while let Ok(record) = self.receiver.try_recv() {
             let id = record.status.node_id.clone();
-            let is_new = !self.nodes.contains_key(&id);
+            let is_new = self.nodes.get(&id)
+                .map(|node| node.last_seen.elapsed() > Duration::from_secs(8))
+                .unwrap_or(true);
             if let Ok(client) = RamClient::new(record.endpoint.clone(), "") {
                 let notification = {
                     let entry = self.nodes.entry(id.clone()).or_insert_with(|| Node {
