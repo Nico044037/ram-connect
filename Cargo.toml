@@ -24,6 +24,7 @@ sha2 = "0.10"
 subtle = "2.6"
 uuid = { version = "1", features = ["v4"] }
 hex = "0.4"
+eframe = { version = "0.27", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 [[bin]]
 name = "contributor"
 path = "src/bin/contributor.rs"
@@ -33,6 +34,9 @@ path = "src/bin/organizer.rs"
 [[bin]]
 name = "ramd"
 path = "src/bin/ramd.rs"
+[[bin]]
+name = "ramconnect-gui"
+path = "src/bin/gui.rs"
 [profile.release]
 opt-level = 3
 lto = true
