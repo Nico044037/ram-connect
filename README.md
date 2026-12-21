@@ -87,6 +87,16 @@ discovery protocol, curl examples, Rust SDK usage and limitations. Any
 language with an HTTP client can use the API; no Python runtime or Python
 source files are required.
 
+## Distributed CPU/GPU compute
+
+The cross-vendor distributed-compute architecture and implementation roadmap is
+documented in [docs/DISTRIBUTED_COMPUTE.md](docs/DISTRIBUTED_COMPUTE.md).
+It covers NVIDIA CUDA, AMD ROCm/Vulkan, Intel oneAPI/SYCL/Vulkan, Apple Metal,
+CPU fallback, model parallelism, job scheduling and release gates.
+
+**GPU execution and multi-node AI inference are not implemented yet.** The
+document is a design contract, not a claim of working GPU pooling.
+
 ## System-wide RAM / paging
 
 System paging is not implemented. Remote allocations are available only to
