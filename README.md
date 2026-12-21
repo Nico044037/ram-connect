@@ -41,20 +41,20 @@ Binaries are written to `target/release/` (Windows adds `.exe`).
 PowerShell:
 ```powershell
 $env:RAMCONNECT_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$env:RAMCONNECT_MAX_POOL_BYTES = "536870912"
 .\target\release\ramd.exe
 ```
 
 Linux/macOS:
 ```sh
 export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
-export RAMCONNECT_MAX_POOL_BYTES=536870912
 ./target/release/ramd
 ```
 
-The daemon binds to `127.0.0.1:8765` only. Defaults: 512 MiB pool,
-64 MiB per allocation, 1 MiB per transfer. The token must be at least
-32 characters. Keep it secret.
+The daemon binds to `127.0.0.1:8765` only. By default, its pool quota is
+90% of currently available physical RAM measured at startup. Memory is
+allocated only when requested. A single allocation can use up to the pool
+quota; each read/write transfer is limited to 1 MiB. Override the pool with
+`RAMCONNECT_MAX_POOL_BYTES` if needed. The token must be at least 32 characters.
 
 ## Connect over the private LAN
 
