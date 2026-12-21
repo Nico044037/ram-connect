@@ -131,25 +131,30 @@ impl RamConnectApp {
             let id = record.status.node_id.clone();
             let is_new = !self.nodes.contains_key(&id);
             if let Ok(client) = RamClient::new(record.endpoint.clone(), "") {
-                let entry = self.nodes.entry(id.clone()).or_insert_with(|| Node {
-                    endpoint: record.endpoint.clone(),
-                    client: client.clone(),
-                    status: record.status.clone(),
-                    last_seen: Instant::now(),
-                    error: None,
-                });
-                entry.endpoint = record.endpoint;
-                entry.client = client;
-                entry.status = record.status;
-                entry.last_seen = Instant::now();
-                entry.error = None;
-                if is_new {
-                    self.selected = Some(id.clone());
-                    self.set_notice(format!(
-                        "New node connected: {} — {:.1} GiB RAM",
-                        entry.status.node_name,
-                        entry.status.total_memory_bytes as f64 / 1073741824.0
-                    ));
+                let notification = {
+                    let entry = self.nodes.entry(id.clone()).or_insert_with(|| Node {
+                        endpoint: record.endpoint.clone(),
+                        client: client.clone(),
+                        status: record.status.clone(),
+                        last_seen: Instant::now(),
+                        error: None,
+                    });
+                    entry.endpoint = record.endpoint;
+                    entry.client = client;
+                    entry.status = record.status;
+                    entry.last_seen = Instant::now();
+                    entry.error = None;
+                    if is_new {
+                        Some(format!(
+                            "New node connected: {} — {:.1} GiB RAM",
+                            entry.status.node_name,
+                            entry.status.total_memory_bytes as f64 / 1073741824.0
+                        ))
+                    } else { None }
+                };
+                if let Some(message) = notification {
+                    self.selected = Some(id);
+                    self.set_notice(message);
                 }
             }
         }
@@ -171,19 +176,26 @@ impl RamConnectApp {
 
     fn toggle_selected(&mut self) {
         let Some(id) = self.selected.clone() else { return };
-        if let Some(node) = self.nodes.get_mut(&id) {
+        let outcome = if let Some(node) = self.nodes.get_mut(&id) {
             let new_state = !node.status.accepting_allocations;
+            let name = node.status.node_name.clone();
             match self.runtime.block_on(node.client.set_accepting(new_state)) {
                 Ok(()) => {
                     node.status.accepting_allocations = new_state;
-                    self.set_notice(if new_state {
-                        format!("{} is accepting new allocations again.", node.status.node_name)
-                    } else {
-                        format!("{} disabled: no new allocations will be placed here.", node.status.node_name)
-                    });
+                    Some((new_state, name))
                 }
-                Err(error) => node.error = Some(error.to_string()),
+                Err(error) => {
+                    node.error = Some(error.to_string());
+                    None
+                }
             }
+        } else { None };
+        if let Some((enabled, name)) = outcome {
+            self.set_notice(if enabled {
+                format!("{name} is accepting new allocations again.")
+            } else {
+                format!("{name} disabled: no new allocations will be placed here.")
+            });
         }
     }
 
@@ -200,17 +212,19 @@ impl RamConnectApp {
             self.set_notice("Allocation size is too large.".into());
             return;
         };
-        if let Some(node) = self.nodes.get_mut(&id) {
+        let outcome = if let Some(node) = self.nodes.get_mut(&id) {
+            let name = node.status.node_name.clone();
             match self.runtime.block_on(node.client.allocate(bytes)) {
-                Ok(allocation) => {
-                    self.set_notice(format!(
-                        "Allocated {} MiB on {} (ID {}).",
-                        mib, node.status.node_name, allocation.id
-                    ));
-                    self.refresh_selected();
+                Ok(allocation) => Some((name, allocation.id)),
+                Err(error) => {
+                    node.error = Some(error.to_string());
+                    None
                 }
-                Err(error) => node.error = Some(error.to_string()),
             }
+        } else { None };
+        if let Some((name, allocation_id)) = outcome {
+            self.set_notice(format!("Allocated {} MiB on {} (ID {}).", mib, name, allocation_id));
+            self.refresh_selected();
         }
     }
 }
@@ -270,26 +284,37 @@ impl eframe::App for RamConnectApp {
             });
 
             ui.separator();
-            if let Some(id) = self.selected.clone() {
-                if let Some(node) = self.nodes.get(&id) {
-                    ui.heading(format!("Selected node: {}", node.status.node_name));
-                    ui.label(format!("Endpoint: {}", node.endpoint));
-                    ui.label(format!("Last discovered: {} seconds ago", node.last_seen.elapsed().as_secs()));
-                    if let Some(error) = &node.error {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button(if node.status.accepting_allocations { "Disable node" } else { "Enable node" }).clicked() {
-                            self.toggle_selected();
-                        }
-                        ui.add(egui::TextEdit::singleline(&mut self.allocation_mib).desired_width(80.0));
-                        ui.label("MiB");
-                        if ui.button("Allocate on this node").clicked() {
-                            self.allocate_selected();
-                        }
-                    });
-                    ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline.");
+            let selected_snapshot = self.selected.as_ref().and_then(|id| self.nodes.get(id)).map(|node| {
+                (
+                    node.status.node_name.clone(),
+                    node.endpoint.clone(),
+                    node.last_seen.elapsed().as_secs(),
+                    node.error.clone(),
+                    node.status.accepting_allocations,
+                )
+            });
+            if let Some((name, endpoint, last_seen, error, accepting)) = selected_snapshot {
+                ui.heading(format!("Selected node: {name}"));
+                ui.label(format!("Endpoint: {endpoint}"));
+                ui.label(format!("Last discovered: {last_seen} seconds ago"));
+                if let Some(error) = error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
                 }
+                let mut toggle = false;
+                let mut allocate = false;
+                ui.horizontal(|ui| {
+                    if ui.button(if accepting { "Disable node" } else { "Enable node" }).clicked() {
+                        toggle = true;
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.allocation_mib).desired_width(80.0));
+                    ui.label("MiB");
+                    if ui.button("Allocate on this node").clicked() {
+                        allocate = true;
+                    }
+                });
+                if toggle { self.toggle_selected(); }
+                if allocate { self.allocate_selected(); }
+                ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline.");
             } else {
                 ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
             }
