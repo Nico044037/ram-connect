@@ -28,7 +28,7 @@ export RAMCONNECT_TOKEN="$(openssl rand -hex 32)"
 The daemon binds to 127.0.0.1 only. The default pool quota is 90% of available physical RAM at startup; a single allocation can be as large as the configured pool quota; maximum read/write request is 1 MiB.
 Set the token separately on each node. Do not commit it or share it publicly.
 
-## Connect a controller PC over the private LAN
+## Desktop GUI\n\nRun `cargo run --release --bin ramconnect-gui` to launch the native Rust desktop manager. Add a node, enter its endpoint and bearer token, connect, view pool status, create allocations, and free allocations created during the GUI session. The GUI does not inject memory into arbitrary applications; programs must explicitly use the SDK or HTTP API. The GUI keeps tokens in memory only.\n\n## Connect a controller PC over the private LAN
 
 Configure SSH access on the contributor PC and verify its SSH host key. On
 the controller PC:
