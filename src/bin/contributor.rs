@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, UdpSocket};
 use tower_http::cors::CorsLayer;
 
 // Conservative demo-mode cap. The remote memory protocol is disabled until authenticated transport is implemented.
-const MAX_TOTAL_POOL: usize = 256 * 1024 * 1024;
+const MAX_TOTAL_POOL: usize = 0;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct OrganizerSession {
@@ -100,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("   - Web Control Dashboard  : http://127.0.0.1:{}", web_port);
 
     let state = ContributorState {
-        memory_pool: Arc::new(Mutex::new(vec![0u8; MAX_TOTAL_POOL])),
+        memory_pool: Arc::new(Mutex::new(Vec::new())),
         sessions: Arc::new(Mutex::new(HashMap::new())),
         tcp_port,
         web_port,
