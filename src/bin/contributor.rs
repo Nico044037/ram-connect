@@ -14,7 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tower_http::cors::CorsLayer;
 
-const MAX_TOTAL_POOL: usize = 4096 * 1024 * 1024; // 4 GB Contributor Cap
+// Conservative demo-mode cap. The remote memory protocol is disabled until authenticated transport is implemented.
+const MAX_TOTAL_POOL: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct OrganizerSession {
@@ -95,8 +96,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("🚀 [RAM Connect Contributor] Starting Engine...");
     println!("   - LAN IP Address         : {}", lan_ip);
-    println!("   - P2P TCP Mesh Listener  : 0.0.0.0:{}", tcp_port);
-    println!("   - Web Control Dashboard  : http://{}:{}", lan_ip, web_port);
+    println!("   - P2P TCP Mesh Listener  : 127.0.0.1:{} (disabled until authenticated transport)", tcp_port);
+    println!("   - Web Control Dashboard  : http://127.0.0.1:{}", web_port);
 
     let state = ContributorState {
         memory_pool: Arc::new(Mutex::new(vec![0u8; MAX_TOTAL_POOL])),
@@ -106,26 +107,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         lan_ip,
     };
 
-    let tcp_state = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_tcp_server(tcp_state).await {
-            eprintln!("TCP Server Error: {}", e);
-        }
-    });
-
-    let quic_state = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_quic_server(quic_state).await {
-            eprintln!("QUIC Server Error: {}", e);
-        }
-    });
-
-    let roce_state = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_roce_v2_server(roce_state).await {
-            eprintln!("RoCE v2 Server Error: {}", e);
-        }
-    });
+    // SECURITY: TCP, QUIC and raw UDP memory listeners are intentionally not started.
+    // The previous wire protocols allowed unauthenticated arbitrary memory reads/writes.
 
     let app = Router::new()
         .route("/", get(serve_dashboard_html))
@@ -134,10 +117,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/disconnect", post(disconnect_organizer))
         .route("/api/flush", post(flush_memory))
         .route("/api/local-mount", post(handle_local_mount))
-        .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], web_port));
+    let addr = SocketAddr::from(([127, 0, 0, 1], web_port));
     let listener = TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
 
