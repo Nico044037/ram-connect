@@ -64,7 +64,7 @@ All endpoints require Authorization: Bearer <token>.
 App allowlists:
 - Windows: notepad, calculator, paint, file-explorer
 - macOS: textedit, calculator, finder
-- Linux: file-manager, terminal, text-editor
+- Linux: file-manager, text-editor
 
 Linux app availability varies. No privilege elevation or OS permission bypass is provided.
 
