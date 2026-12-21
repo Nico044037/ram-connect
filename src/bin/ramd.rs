@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 use sysinfo::System;
+use ram_connect_poc::compute::{enumerate_gpus, ComputeDevice};
 use uuid::Uuid;
 
 const DEFAULT_POOL_PERCENT: usize = 70;
@@ -137,7 +138,7 @@ fn start_discovery_responder(state: AppState, port: u16) -> Result<(), Box<dyn s
     Ok(())
 }
 
-async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
+async fn compute_devices() -> Json<Vec<ComputeDevice>> {\n    Json(enumerate_gpus())\n}\n\nasync fn status(State(state): State<AppState>) -> Json<StatusResponse> {
     Json(current_status(&state))
 }
 
@@ -268,7 +269,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     start_discovery_responder(state.clone(), port)?;
     let app = Router::new()
-        .route("/v1/status", get(status))
+        .route("/v1/status", get(status))\n        .route("/v1/compute/devices", get(compute_devices))
         .route("/v1/node/accepting", post(set_accepting))
         .route("/v1/allocations", post(allocate))
         .route("/v1/allocations/:id", delete(free))
