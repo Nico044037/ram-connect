@@ -12,7 +12,6 @@ use std::time::Duration;
 use sysinfo::System;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
-use tower_http::cors::CorsLayer;
 
 // Conservative demo-mode cap. The remote memory protocol is disabled until authenticated transport is implemented.
 const MAX_TOTAL_POOL: usize = 0;
@@ -96,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("🚀 [RAM Connect Contributor] Starting Engine...");
     println!("   - LAN IP Address         : {}", lan_ip);
-    println!("   - P2P TCP Mesh Listener  : 127.0.0.1:{} (disabled until authenticated transport)", tcp_port);
+    println!("   - P2P TCP Mesh Listener  : disabled (unauthenticated protocol)");
     println!("   - Web Control Dashboard  : http://127.0.0.1:{}", web_port);
 
     let state = ContributorState {
