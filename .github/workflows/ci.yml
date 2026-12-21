@@ -1,4 +1,4 @@
-name: Rust CI
+name: Linux Build
 
 on:
   push:
@@ -10,12 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  check-and-build-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,30 +20,6 @@ jobs:
         run: cargo check --all-targets
       - name: Test
         run: cargo test --all-targets
-
-  build-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build Windows GUI and worker
-        run: cargo build --release --bin ramconnect --bin ramconnect-node
-      - name: Upload Windows binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: ram-connect-windows
-          path: |
-            target/release/ramconnect.exe
-            target/release/ramconnect-node.exe
-          if-no-files-found: error
-
-  build-linux-worker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Build Linux headless worker
         run: cargo build --release --bin ramconnect-node
       - name: Upload Linux worker
