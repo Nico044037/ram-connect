@@ -1,194 +1,328 @@
 use eframe::egui;
 use ram_connect_poc::remote_memory::{PoolStatus, RamClient};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    net::UdpSocket,
+    process::Command,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
 
-struct AllocationRow { id: String, size_bytes: usize }
+const PORT: u16 = 8765;
+const DISCOVERY_REQUEST: &[u8] = b"RAMCONNECT_DISCOVER_V1";
+
 struct Node {
-    name: String,
-    url: String,
-    token: String,
-    client: Option<RamClient>,
-    status: Option<PoolStatus>,
-    allocations: Vec<AllocationRow>,
+    endpoint: String,
+    client: RamClient,
+    status: PoolStatus,
+    last_seen: Instant,
     error: Option<String>,
 }
-impl Default for Node {
-    fn default() -> Self {
-        Self { name: "RAM node 1".into(), url: "http://127.0.0.1:8765".into(),
-            token: String::new(), client: None, status: None, allocations: Vec::new(), error: None }
-    }
+
+struct DiscoveryRecord {
+    endpoint: String,
+    status: PoolStatus,
 }
+
 struct RamConnectApp {
     runtime: tokio::runtime::Runtime,
-    nodes: Vec<Node>,
-    selected_node: usize,
-    allocation_mib: String,
+    nodes: HashMap<String, Node>,
+    selected: Option<String>,
+    receiver: Receiver<DiscoveryRecord>,
     notice: String,
+    notice_until: Instant,
+    allocation_mib: String,
+    api_open: bool,
+    local_daemon_message: String,
 }
+
+fn start_discovery(sender: Sender<DiscoveryRecord>) {
+    thread::Builder::new()
+        .name("ramconnect-discovery".into())
+        .spawn(move || {
+            let socket = match UdpSocket::bind("0.0.0.0:0") {
+                Ok(socket) => socket,
+                Err(error) => {
+                    eprintln!("RAM Connect discovery socket: {error}");
+                    return;
+                }
+            };
+            let _ = socket.set_broadcast(true);
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(900)));
+            let mut buffer = [0u8; 8192];
+            loop {
+                let _ = socket.send_to(DISCOVERY_REQUEST, format!("255.255.255.255:{PORT}"));
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    match socket.recv_from(&mut buffer) {
+                        Ok((length, source)) => {
+                            let status = match serde_json::from_slice::<PoolStatus>(&buffer[..length]) {
+                                Ok(status) => status,
+                                Err(_) => continue,
+                            };
+                            let endpoint = format!("http://{}:{PORT}", source.ip());
+                            if let Ok(client) = RamClient::new(endpoint.clone(), "") {
+                                let _ = client;
+                                if sender.send(DiscoveryRecord { endpoint, status }).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || error.kind() == std::io::ErrorKind::TimedOut => break,
+                        Err(_) => break,
+                    }
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .expect("start LAN discovery thread");
+}
+
+fn start_local_daemon() -> String {
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => return format!("Could not locate application executable: {error}"),
+    };
+    let name = if cfg!(windows) { "ramd.exe" } else { "ramd" };
+    let daemon = executable.with_file_name(name);
+    if !daemon.exists() {
+        return format!("Local daemon not found beside GUI (expected {}). Build all binaries to enable auto-start.", daemon.display());
+    }
+    match Command::new(daemon).spawn() {
+        Ok(_) => "Local RAM service started.".into(),
+        Err(error) => format!("Could not start local RAM service: {error}"),
+    }
+}
+
 impl Default for RamConnectApp {
     fn default() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("Tokio runtime");
+        let (sender, receiver) = mpsc::channel();
+        start_discovery(sender);
+        let local_daemon_message = start_local_daemon();
         Self {
-            runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().expect("Tokio runtime"),
-            nodes: vec![Node::default()], selected_node: 0,
-            allocation_mib: "64".into(), notice: "Connect to a RAM Connect node to begin.".into(),
+            runtime,
+            nodes: HashMap::new(),
+            selected: None,
+            receiver,
+            notice: "Searching for RAM Connect nodes on this local network…".into(),
+            notice_until: Instant::now() + Duration::from_secs(8),
+            allocation_mib: "64".into(),
+            api_open: false,
+            local_daemon_message,
         }
     }
 }
+
 impl RamConnectApp {
-    fn connect(&mut self, index: usize) {
-        let node = &mut self.nodes[index];
-        match RamClient::new(node.url.trim(), node.token.clone()) {
-            Ok(client) => {
-                match self.runtime.block_on(client.status()) {
-                    Ok(status) => {
-                        node.status = Some(status); node.client = Some(client); node.error = None;
-                        self.notice = format!("Connected to {}.", node.name);
-                    }
-                    Err(e) => { node.client = None; node.status = None; node.error = Some(e.to_string()); }
+    fn set_notice(&mut self, message: String) {
+        self.notice = message;
+        self.notice_until = Instant::now() + Duration::from_secs(8);
+    }
+
+    fn process_discovery(&mut self) {
+        while let Ok(record) = self.receiver.try_recv() {
+            let id = record.status.node_id.clone();
+            let is_new = !self.nodes.contains_key(&id);
+            if let Ok(client) = RamClient::new(record.endpoint.clone(), "") {
+                let entry = self.nodes.entry(id.clone()).or_insert_with(|| Node {
+                    endpoint: record.endpoint.clone(),
+                    client: client.clone(),
+                    status: record.status.clone(),
+                    last_seen: Instant::now(),
+                    error: None,
+                });
+                entry.endpoint = record.endpoint;
+                entry.client = client;
+                entry.status = record.status;
+                entry.last_seen = Instant::now();
+                entry.error = None;
+                if is_new {
+                    self.selected = Some(id.clone());
+                    self.set_notice(format!(
+                        "New node connected: {} — {:.1} GiB RAM",
+                        entry.status.node_name,
+                        entry.status.total_memory_bytes as f64 / 1073741824.0
+                    ));
                 }
             }
-            Err(e) => node.error = Some(e.to_string()),
         }
     }
-    fn refresh(&mut self, index: usize) {
-        let result = self.nodes[index].client.as_ref()
-            .map(|c| self.runtime.block_on(c.status()));
-        match result {
-            Some(Ok(status)) => { self.nodes[index].status = Some(status); self.nodes[index].error = None; }
-            Some(Err(e)) => self.nodes[index].error = Some(e.to_string()),
-            None => self.nodes[index].error = Some("Connect to this node first.".into()),
+
+    fn refresh_selected(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        if let Some(node) = self.nodes.get_mut(&id) {
+            match self.runtime.block_on(node.client.status()) {
+                Ok(status) => {
+                    node.status = status;
+                    node.last_seen = Instant::now();
+                    node.error = None;
+                }
+                Err(error) => node.error = Some(error.to_string()),
+            }
         }
     }
-    fn allocate(&mut self, index: usize) {
+
+    fn toggle_selected(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        if let Some(node) = self.nodes.get_mut(&id) {
+            let new_state = !node.status.accepting_allocations;
+            match self.runtime.block_on(node.client.set_accepting(new_state)) {
+                Ok(()) => {
+                    node.status.accepting_allocations = new_state;
+                    self.set_notice(if new_state {
+                        format!("{} is accepting new allocations again.", node.status.node_name)
+                    } else {
+                        format!("{} disabled: no new allocations will be placed here.", node.status.node_name)
+                    });
+                }
+                Err(error) => node.error = Some(error.to_string()),
+            }
+        }
+    }
+
+    fn allocate_selected(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
         let mib = match self.allocation_mib.trim().parse::<usize>() {
-            Ok(v) if v > 0 => v,
-            _ => { self.notice = "Enter a valid allocation size in MiB.".into(); return; }
-        };
-        let bytes = match mib.checked_mul(1024 * 1024) {
-            Some(v) => v, None => { self.notice = "Allocation size is too large.".into(); return; }
-        };
-        let result = self.nodes[index].client.as_ref()
-            .map(|c| self.runtime.block_on(c.allocate(bytes)));
-        match result {
-            Some(Ok(a)) => {
-                self.nodes[index].allocations.push(AllocationRow { id: a.id, size_bytes: a.size_bytes });
-                self.refresh(index);
-                self.notice = format!("Allocated {} MiB on {}.", mib, self.nodes[index].name);
+            Ok(value) if value > 0 => value,
+            _ => {
+                self.set_notice("Enter a valid allocation size in MiB.".into());
+                return;
             }
-            Some(Err(e)) => self.nodes[index].error = Some(e.to_string()),
-            None => self.nodes[index].error = Some("Connect to this node first.".into()),
-        }
-    }
-    fn free(&mut self, index: usize, allocation_index: usize) {
-        let id = self.nodes[index].allocations[allocation_index].id.clone();
-        let result = self.nodes[index].client.as_ref().map(|c| self.runtime.block_on(c.free(&id)));
-        match result {
-            Some(Ok(())) => {
-                self.nodes[index].allocations.remove(allocation_index);
-                self.refresh(index);
-                self.notice = "Allocation released.".into();
+        };
+        let Some(bytes) = mib.checked_mul(1024 * 1024) else {
+            self.set_notice("Allocation size is too large.".into());
+            return;
+        };
+        if let Some(node) = self.nodes.get_mut(&id) {
+            match self.runtime.block_on(node.client.allocate(bytes)) {
+                Ok(allocation) => {
+                    self.set_notice(format!(
+                        "Allocated {} MiB on {} (ID {}).",
+                        mib, node.status.node_name, allocation.id
+                    ));
+                    self.refresh_selected();
+                }
+                Err(error) => node.error = Some(error.to_string()),
             }
-            Some(Err(e)) => self.nodes[index].error = Some(e.to_string()),
-            None => self.nodes[index].error = Some("Node is not connected.".into()),
         }
     }
 }
+
 impl eframe::App for RamConnectApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.process_discovery();
         ctx.set_visuals(egui::Visuals::dark());
+
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("RAM CONNECT");
-                ui.label("  Remote memory manager");
+                ui.label("LAN memory network");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("Native Rust");
+                    ui.label(format!("{} nodes discovered", self.nodes.len()));
                 });
             });
+            if Instant::now() < self.notice_until {
+                ui.colored_label(egui::Color32::LIGHT_GREEN, format!("● {}", self.notice));
+            }
         });
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Memory nodes");
-                if ui.button("+ Add node").clicked() {
-                    let n = self.nodes.len() + 1;
-                    self.nodes.push(Node { name: format!("RAM node {}", n), ..Node::default() });
-                    self.selected_node = self.nodes.len() - 1;
+                ui.heading("Network nodes");
+                if ui.button("Refresh selected").clicked() {
+                    self.refresh_selected();
+                }
+                if ui.button("API explorer").clicked() {
+                    self.api_open = !self.api_open;
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                for (i, node) in self.nodes.iter().enumerate() {
-                    let label = if node.client.is_some() { format!("● {}", node.name) } else { format!("○ {}", node.name) };
-                    if ui.selectable_label(self.selected_node == i, label).clicked() { self.selected_node = i; }
-                }
-            });
-            ui.separator();
-            let index = self.selected_node.min(self.nodes.len() - 1);
-            let mut do_connect = false;
-            let mut do_refresh = false;
-            let mut do_allocate = false;
-            let mut do_free: Option<usize> = None;
-            {
-                let node = &mut self.nodes[index];
-                ui.heading("Connection");
-                ui.horizontal(|ui| { ui.label("Name"); ui.text_edit_singleline(&mut node.name); });
-                ui.horizontal(|ui| { ui.label("Endpoint"); ui.text_edit_singleline(&mut node.url); });
-                ui.horizontal(|ui| {
-                    ui.label("Bearer token");
-                    ui.add(egui::TextEdit::singleline(&mut node.token).password(true).desired_width(300.0));
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Connect").clicked() { do_connect = true; }
-                    if ui.button("Refresh status").clicked() { do_refresh = true; }
-                    if ui.button("Disconnect").clicked() { node.client = None; node.status = None; }
-                });
-                if let Some(err) = &node.error { ui.colored_label(egui::Color32::LIGHT_RED, err); }
-                ui.separator();
-                ui.heading("Pool status");
-                if let Some(s) = &node.status {
-                    let free = s.max_pool_bytes.saturating_sub(s.allocated_bytes);
-                    ui.horizontal(|ui| {
-                        ui.label(format!("Allocated: {:.1} MiB", s.allocated_bytes as f64 / 1048576.0));
-                        ui.label(format!("Available: {:.1} MiB", free as f64 / 1048576.0));
-                        ui.label(format!("Pool limit: {:.1} MiB", s.max_pool_bytes as f64 / 1048576.0));
-                    });
-                    let fraction = if s.max_pool_bytes == 0 { 0.0 } else { s.allocated_bytes as f32 / s.max_pool_bytes as f32 };
-                    ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).show_percentage().desired_width(ui.available_width()));
-                    ui.label(format!("Active allocations: {}", s.allocation_count));
-                } else { ui.label("Not connected."); }
-                ui.separator();
-                ui.heading("Allocate remote memory");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.allocation_mib).desired_width(90.0));
-                    ui.label("MiB");
-                    if ui.button("Allocate").clicked() { do_allocate = true; }
-                });
-                ui.separator();
-                ui.heading("Allocations");
-                if node.allocations.is_empty() { ui.label("No allocations created by this GUI session."); }
-                egui::Grid::new("allocations").striped(true).show(ui, |ui| {
-                    ui.strong("Allocation ID"); ui.strong("Size"); ui.strong("Action"); ui.end_row();
-                    for (i, a) in node.allocations.iter().enumerate() {
-                        ui.label(&a.id);
-                        ui.label(format!("{:.2} MiB", a.size_bytes as f64 / 1048576.0));
-                        if ui.button("Free").clicked() { do_free = Some(i); }
-                        ui.end_row();
+
+            let mut ordered: Vec<String> = self.nodes.keys().cloned().collect();
+            ordered.sort();
+            egui::Grid::new("nodes_grid").striped(true).show(ui, |ui| {
+                ui.strong("Node");
+                ui.strong("State");
+                ui.strong("Total RAM");
+                ui.strong("Available RAM");
+                ui.strong("RAM Connect pool");
+                ui.strong("Allocated");
+                ui.end_row();
+                for id in &ordered {
+                    let node = &self.nodes[id];
+                    let selected = self.selected.as_ref() == Some(id);
+                    if ui.selectable_label(selected, &node.status.node_name).clicked() {
+                        self.selected = Some(id.clone());
                     }
-                });
-            }
-            if do_connect { self.connect(index); }
-            if do_refresh { self.refresh(index); }
-            if do_allocate { self.allocate(index); }
-            if let Some(i) = do_free { self.free(index, i); }
+                    ui.label(if node.status.accepting_allocations { "● Enabled" } else { "○ Disabled" });
+                    ui.label(format!("{:.2} GiB", node.status.total_memory_bytes as f64 / 1073741824.0));
+                    ui.label(format!("{:.2} GiB", node.status.available_memory_bytes as f64 / 1073741824.0));
+                    ui.label(format!("{:.2} GiB", node.status.max_pool_bytes as f64 / 1073741824.0));
+                    ui.label(format!("{:.2} GiB", node.status.allocated_bytes as f64 / 1073741824.0));
+                    ui.end_row();
+                }
+            });
+
             ui.separator();
-            ui.label(&self.notice);
-            ui.add_space(8.0);
-            ui.small("Apps must explicitly use the RAM Connect API. This GUI manages remote allocations; it does not inject RAM into arbitrary processes. Use HTTPS or an SSH tunnel for remote nodes. Tokens are held in memory only and are not saved.");
+            if let Some(id) = self.selected.clone() {
+                if let Some(node) = self.nodes.get(&id) {
+                    ui.heading(format!("Selected node: {}", node.status.node_name));
+                    ui.label(format!("Endpoint: {}", node.endpoint));
+                    ui.label(format!("Last discovered: {} seconds ago", node.last_seen.elapsed().as_secs()));
+                    if let Some(error) = &node.error {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(if node.status.accepting_allocations { "Disable node" } else { "Enable node" }).clicked() {
+                            self.toggle_selected();
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut self.allocation_mib).desired_width(80.0));
+                        ui.label("MiB");
+                        if ui.button("Allocate on this node").clicked() {
+                            self.allocate_selected();
+                        }
+                    });
+                    ui.small("Disabling a node prevents new allocations. Existing allocations are kept and remain readable until freed or the node goes offline.");
+                }
+            } else {
+                ui.label("No nodes discovered yet. Make sure the PCs are on the same local network and allow RAM Connect on the private-network firewall profile.");
+            }
+
+            if self.api_open {
+                ui.separator();
+                ui.heading("RAM Connect API");
+                ui.label("Each node exposes its API on its private LAN IP, TCP port 8765. Discovery uses UDP port 8765.");
+                egui::Grid::new("api_grid").striped(true).show(ui, |ui| {
+                    ui.strong("Method"); ui.strong("Path"); ui.strong("Purpose"); ui.end_row();
+                    ui.label("GET"); ui.monospace("/v1/status"); ui.label("Node and memory statistics"); ui.end_row();
+                    ui.label("POST"); ui.monospace("/v1/node/accepting"); ui.label("Enable/disable new allocations"); ui.end_row();
+                    ui.label("POST"); ui.monospace("/v1/allocations"); ui.label("Allocate remote memory"); ui.end_row();
+                    ui.label("PUT"); ui.monospace("/v1/allocations/{id}/{offset}"); ui.label("Write up to 1 MiB"); ui.end_row();
+                    ui.label("GET"); ui.monospace("/v1/allocations/{id}/{offset}?length=N"); ui.label("Read up to 1 MiB"); ui.end_row();
+                    ui.label("DELETE"); ui.monospace("/v1/allocations/{id}"); ui.label("Release allocation"); ui.end_row();
+                });
+                ui.small("The API is unauthenticated by design and is intended only for a trusted private LAN. Any device on that LAN can access it. Never forward port 8765 to the internet.");
+            }
+
+            ui.separator();
+            ui.small(&self.local_daemon_message);
         });
-        ctx.request_repaint_after(Duration::from_secs(2));
+
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 760.0]).with_min_inner_size([760.0, 560.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1180.0, 820.0])
+            .with_min_inner_size([820.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native("RAM Connect", options, Box::new(|_cc| Box::new(RamConnectApp::default())))
