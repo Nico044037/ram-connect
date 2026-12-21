@@ -58,6 +58,7 @@ All endpoints are on `http://NODE_PRIVATE_IP:8765`.
 |---|---|---|
 | GET | `/v1/status` | Node identity, total/available RAM, pool usage and accepting state |
 | GET | `/v1/compute/devices` | GPU/compute adapter inventory (detection only) |
+| GET | `/v1/compute/devices` | GPU/compute adapter inventory (detection only) |
 | POST | `/v1/node/accepting` | Enable or disable new allocations |
 | POST | `/v1/allocations` | Allocate a memory block |
 | PUT | `/v1/allocations/{id}/{offset}` | Write up to 1 MiB |
