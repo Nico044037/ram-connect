@@ -200,23 +200,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = std::process::Command::new("diskutil").args(["unmount", "force", "/Volumes/RAMConnect"]).output();
     }
 
-    // Spawn UDP Broadcast Discovery Beacon
-    let beacon_code = join_code.clone();
-    let beacon_url = format!("http://{}:{}", lan_ip, web_port);
-    tokio::spawn(async move {
-        if let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await {
-            let _ = socket.set_broadcast(true);
-            let beacon_data = serde_json::json!({
-                "code": beacon_code,
-                "url": beacon_url
-            }).to_string();
-
-            loop {
-                let _ = socket.send_to(beacon_data.as_bytes(), "255.255.255.255:8888").await;
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    });
+    // SECURITY: LAN discovery is disabled in safe-local mode. The former join code
+    // was short and broadcast in plaintext; authenticated pairing is required first.
 
     let app = Router::new()
         .route("/", axum::routing::any(handle_root))
@@ -235,7 +220,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/dav", axum::routing::any(handle_webdav))
         .route("/dav/*path", axum::routing::any(handle_webdav))
         .layer(DefaultBodyLimit::max(500 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
         .with_state(state.clone());
 
     let state_sig = state.clone();
@@ -262,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(0);
     });
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], web_port));
+    let addr = SocketAddr::from(([127, 0, 0, 1], web_port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
 
@@ -313,123 +297,17 @@ struct ToggleSwapReq {
 }
 
 async fn toggle_system_swap(
-    State(state): State<OrganizerState>,
-    Json(payload): Json<ToggleSwapReq>,
+    State(_state): State<OrganizerState>,
+    Json(_payload): Json<ToggleSwapReq>,
 ) -> impl IntoResponse {
-    let mut is_active = state.is_swap_active.lock().unwrap();
-    let total_mb = get_total_contributor_ram_mb(&state);
-    let swap_size_mb = if total_mb > 0 { total_mb } else { 2048 };
-    let swap_dir = PathBuf::from("/var/ramconnect");
-    let swap_file_path = swap_dir.join("ram_swap.img");
-    let swap_str = swap_file_path.to_string_lossy().to_string();
-
-    if payload.enable {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = swap_str;
-            let ps_script = format!(
-                "wmic computersystem where name='%COMPUTERNAME%' set AutomaticManagedPagefile=False; wmic pagefilesetting create name='R:\\pagefile.sys', InitialSize=1024, MaximumSize={}",
-                swap_size_mb
-            );
-            let _ = std::process::Command::new("powershell")
-                .args(["-Command", &ps_script])
-                .output();
-
-            *is_active = true;
-            return Json(serde_json::json!({
-                "success": true,
-                "is_swap_active": true,
-                "message": format!("⚡ Contributor RAM Mesh engaged as Windows Virtual Swap Memory (R:\\pagefile.sys — {} MB)!", swap_size_mb)
-            }));
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let _ = swap_str;
-            *is_active = true;
-            Json(serde_json::json!({
-                "success": true,
-                "is_swap_active": true,
-                "message": format!("⚡ Contributor RAM Mesh engaged as macOS Virtual Memory Pool ({} MB)!", swap_size_mb)
-            }))
-        }
-
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            let _ = std::fs::create_dir_all(&swap_dir);
-            let _ = std::process::Command::new("swapoff").arg(&swap_str).output();
-
-            let dd_out = std::process::Command::new("dd")
-                .args(["if=/dev/zero", &format!("of={}", swap_str), "bs=1M", &format!("count={}", swap_size_mb), "status=none"])
-                .output();
-
-            if dd_out.is_err() || !dd_out.as_ref().map(|o| o.status.success()).unwrap_or(false) {
-                let _ = std::process::Command::new("fallocate")
-                    .args(["-l", &format!("{}M", swap_size_mb), &swap_str])
-                    .output();
-            }
-
-            let _ = std::process::Command::new("chmod").args(["0600", &swap_str]).output();
-            let _ = std::process::Command::new("mkswap").arg(&swap_str).output();
-
-            let swapon_res = std::process::Command::new("swapon")
-                .args(["-p", "32767", &swap_str])
-                .output();
-
-            if let Ok(out) = swapon_res {
-                if out.status.success() {
-                    *is_active = true;
-                    return Json(serde_json::json!({
-                        "success": true,
-                        "is_swap_active": true,
-                        "message": format!("⚡ Contributor RAM Mesh engaged as {} MB Physical System Swap Memory (Priority 32767)!", swap_size_mb)
-                    }));
-                } else {
-                    let err_msg = String::from_utf8_lossy(&out.stderr).to_string();
-                    *is_active = false;
-                    return Json(serde_json::json!({
-                        "success": false,
-                        "is_swap_active": false,
-                        "message": format!("Failed to engage swapon: {}", err_msg)
-                    }));
-                }
-            }
-
-            *is_active = false;
-            Json(serde_json::json!({
-                "success": false,
-                "is_swap_active": false,
-                "message": "Swapon execution failed."
-            }))
-        }
-    } else {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = swap_str;
-            let ps_script = "Get-WmiObject Win32_PageFileSetting | Where-Object { $_.Name -like 'R:*' } | ForEach-Object { $_.Delete() }";
-            let _ = std::process::Command::new("powershell")
-                .args(["-Command", ps_script])
-                .output();
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            let _ = swap_str;
-        }
-
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            let _ = std::process::Command::new("swapoff").arg(&swap_str).output();
-            let _ = std::fs::remove_file(&swap_file_path);
-        }
-
-        *is_active = false;
+    (
+        StatusCode::NOT_IMPLEMENTED,
         Json(serde_json::json!({
-            "success": true,
+            "success": false,
             "is_swap_active": false,
-            "message": "Physical System OS Swap Memory disabled."
+            "message": "System swap is disabled: this project does not implement safe remote paging. Local disk swap is not remote RAM."
         }))
-    }
+    )
 }
 
 async fn list_files(State(state): State<OrganizerState>) -> impl IntoResponse {
